@@ -6,7 +6,7 @@ import html
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -38,12 +38,15 @@ from src.tracker_db import (
     authenticate_user,
     close_tracked_stock,
     create_guest_user,
+    create_session_token,
     delete_tracked_stock,
     get_performance_stats,
+    get_user_by_session_token,
     init_db,
     list_tracked_stocks,
     load_profile,
     register_user,
+    revoke_session_token,
     save_profile,
     upsert_tracked_stock,
 )
@@ -151,7 +154,13 @@ ENV_FILE = Path(__file__).resolve().parent / ".env"
 
 
 def _clear_user_session() -> None:
-    """Clear user-specific authentication and Groww state on logout."""
+    """Clear user-specific authentication, persistent session token, and Groww state on logout."""
+    sid = st.query_params.get("sid")
+    if isinstance(sid, list):
+        sid = sid[0] if sid else ""
+    if sid:
+        revoke_session_token(str(sid))
+        st.query_params.pop("sid", None)
     for key in (
         "auth_user",
         "groww_token",
@@ -166,11 +175,27 @@ def _clear_user_session() -> None:
         st.session_state.pop(key, None)
 
 
-def _render_auth_gate() -> Dict[str, object]:
+def _complete_login(user: Dict[str, Any]) -> None:
+    """Persist login across browser refreshes using an opaque SQLite-backed session token."""
+    st.session_state["auth_user"] = user
+    st.query_params["sid"] = create_session_token(int(user["id"]))
+
+
+def _render_auth_gate() -> Dict[str, Any]:
     """Require login, account creation, or isolated guest session before loading user data."""
     auth_user = st.session_state.get("auth_user")
     if auth_user:
         return auth_user
+
+    sid = st.query_params.get("sid")
+    if isinstance(sid, list):
+        sid = sid[0] if sid else ""
+    if sid:
+        restored = get_user_by_session_token(str(sid))
+        if restored:
+            st.session_state["auth_user"] = restored
+            return restored
+        st.query_params.pop("sid", None)
 
     st.markdown(
         """
@@ -196,7 +221,7 @@ def _render_auth_gate() -> Dict[str, object]:
                 if st.form_submit_button("Sign In", type="primary", width="stretch"):
                     user = authenticate_user(u_in, p_in)
                     if user:
-                        st.session_state["auth_user"] = user
+                        _complete_login(user)
                         st.rerun()
                     else:
                         st.error("Invalid username or password.")
@@ -213,7 +238,7 @@ def _render_auth_gate() -> Dict[str, object]:
                     else:
                         ok, msg, created = register_user(new_user, new_pw, new_name)
                         if ok and created:
-                            st.session_state["auth_user"] = created
+                            _complete_login(created)
                             st.success(msg)
                             st.rerun()
                         else:
@@ -221,7 +246,7 @@ def _render_auth_gate() -> Dict[str, object]:
 
     st.caption("Want to try right away without creating an account?")
     if st.button("🚀 Continue as Guest (Isolated Workspace)", type="secondary", width="stretch"):
-        st.session_state["auth_user"] = create_guest_user()
+        _complete_login(create_guest_user())
         st.rerun()
 
     st.stop()
