@@ -1,0 +1,329 @@
+"""Personal Interest & Swing Style Inspector.
+
+Analyzes the user's preferences AND their tracked stocks / Groww holdings
+to determine which swing trading strategy fits them best and score each
+screened stock for personal fit.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+from src.charges import calculate_groww_delivery_charges
+from src.screener import MarketRegime, ScreenedStock
+
+
+@dataclass
+class UserProfile:
+    risk_tolerance: str = "Moderate"  # Conservative | Moderate | Aggressive
+    holding_horizon: str = "1-3 Weeks"  # 3-7 Days | 1-3 Weeks | 3-8 Weeks
+    style_preference: str = "High Win-Rate"  # High Win-Rate | Balanced | Big Winners (Higher R:R)
+    capital_inr: float = 200000.0
+    risk_per_trade_pct: float = 1.5
+    max_atr_pct: float = 4.5
+    preferred_sectors: List[str] = field(default_factory=list)
+
+
+@dataclass
+class StyleRecommendation:
+    recommended_strategy: str
+    confidence_pct: float
+    strategy_affinities: Dict[str, float]
+    summary: str
+    portfolio_insights: List[str]
+    suggested_rules: List[str]
+
+
+def inspect_personal_interest(
+    profile: UserProfile,
+    screened_stocks: List[ScreenedStock],
+    held_symbols: Optional[List[str]] = None,
+    regime: Optional[MarketRegime] = None,
+) -> StyleRecommendation:
+    """Inspect user profile, market regime, and existing holdings to recommend the best swing style."""
+    scores: Dict[str, float] = {
+        "Trend Pullback": 35.0,
+        "Momentum Breakout": 30.0,
+        "Mean Reversion": 30.0,
+    }
+    insights: List[str] = []
+
+    # 1. Risk tolerance signal
+    if profile.risk_tolerance == "Conservative":
+        scores["Trend Pullback"] += 22
+        scores["Mean Reversion"] += 10
+        scores["Momentum Breakout"] -= 8
+        insights.append("Conservative risk favors established uptrends pulling back to moving-average support.")
+    elif profile.risk_tolerance == "Aggressive":
+        scores["Momentum Breakout"] += 25
+        scores["Mean Reversion"] += 8
+        insights.append("Aggressive risk aligns with high-velocity Momentum Breakouts near 52-week highs.")
+    else:
+        scores["Trend Pullback"] += 15
+        scores["Momentum Breakout"] += 12
+        scores["Mean Reversion"] += 10
+
+    # 2. Holding horizon signal
+    if profile.holding_horizon == "3-7 Days":
+        scores["Mean Reversion"] += 22
+        scores["Momentum Breakout"] += 10
+        insights.append("Short 3-7 day swings match quick Mean Reversion bounces from oversold RSI zones.")
+    elif profile.holding_horizon == "1-3 Weeks":
+        scores["Trend Pullback"] += 20
+        scores["Momentum Breakout"] += 15
+    else:  # 3-8 Weeks
+        scores["Trend Pullback"] += 22
+        scores["Momentum Breakout"] += 18
+        scores["Mean Reversion"] -= 10
+        insights.append("Multi-week swing holds capture full Trend Pullback and Breakout waves.")
+
+    # 3. Win-rate vs R:R preference
+    if profile.style_preference == "High Win-Rate":
+        scores["Trend Pullback"] += 15
+        scores["Mean Reversion"] += 15
+    elif profile.style_preference == "Big Winners (Higher R:R)":
+        scores["Momentum Breakout"] += 22
+        scores["Trend Pullback"] += 10
+    else:
+        scores["Trend Pullback"] += 14
+        scores["Momentum Breakout"] += 10
+        scores["Mean Reversion"] += 10
+
+    # 4. Inspect user's existing holdings / watchlist / Groww stocks
+    held_set = {s.upper() for s in (held_symbols or [])}
+    held_metrics = [s for s in screened_stocks if s.symbol in held_set]
+    if held_metrics:
+        avg_atr = sum(s.atr_pct for s in held_metrics) / len(held_metrics)
+        avg_rs60 = sum(s.rs_60d_pct for s in held_metrics) / len(held_metrics)
+        pct_uptrend = sum(1 for s in held_metrics if s.above_sma50 and s.above_sma200) / len(held_metrics)
+        avg_dist_52w = sum(s.pct_from_52w_high for s in held_metrics) / len(held_metrics)
+
+        insights.append(
+            f"Inspected {len(held_metrics)} of your tracked/Groww stocks: "
+            f"avg ATR volatility {avg_atr:.1f}%, {pct_uptrend * 100:.0f}% in Stage-2 uptrend, "
+            f"avg 60D relative strength {avg_rs60:+.1f}% vs Nifty 50."
+        )
+
+        if avg_atr >= 3.2 and avg_dist_52w >= -12.0:
+            scores["Momentum Breakout"] += 15
+            insights.append("Your portfolio naturally gravitates toward higher-beta leaders near highs.")
+        elif pct_uptrend >= 0.6:
+            scores["Trend Pullback"] += 16
+            insights.append("Your holdings show steady trend discipline—Trend Pullback setups fit your style seamlessly.")
+        elif avg_dist_52w < -18.0:
+            scores["Mean Reversion"] += 15
+            insights.append("Several of your tracked names are well off highs—you tend to hunt value/rebound setups.")
+
+    # 5. Market regime tilt
+    if regime:
+        if "Bullish" in regime.regime_label:
+            scores["Trend Pullback"] += 8
+            scores["Momentum Breakout"] += 10
+        elif "Bearish" in regime.regime_label or "Cautious" in regime.regime_label:
+            scores["Mean Reversion"] += 10
+            scores["Momentum Breakout"] -= 10
+            insights.append(f"Current market regime ({regime.regime_label}) favors caution on breakouts.")
+        else:
+            scores["Trend Pullback"] += 8
+            scores["Mean Reversion"] += 6
+
+    # Normalize to 0-100 affinity
+    max_raw = max(scores.values())
+    total_raw = sum(max(1.0, v) for v in scores.values())
+    affinities = {k: round(max(1.0, v) / total_raw * 100.0, 1) for k, v in scores.items()}
+    recommended = max(scores, key=lambda k: scores[k])
+    sorted_vals = sorted(affinities.values(), reverse=True)
+    lead_margin = sorted_vals[0] - sorted_vals[1] if len(sorted_vals) > 1 else 15.0
+    confidence = min(96.0, max(55.0, affinities[recommended] + 25.0 + lead_margin * 0.6))
+
+    summary = (
+        f"Based on your {profile.risk_tolerance.lower()} risk profile, {profile.holding_horizon} horizon, "
+        f"and {profile.style_preference.lower()} focus"
+        + (f" (plus your {len(held_metrics)} tracked/Groww stocks)" if held_metrics else "")
+        + f", **{recommended}** is the best-fitting swing trading strategy for you."
+    )
+
+    risk_rupees = profile.capital_inr * (profile.risk_per_trade_pct / 100.0)
+    suggested_rules = [
+        f"Max risk per trade: ₹{risk_rupees:,.0f} ({profile.risk_per_trade_pct:.1f}% of ₹{profile.capital_inr:,.0f} capital).",
+        f"Filter out stocks with daily ATR > {profile.max_atr_pct:.1f}% to avoid whipsaw stop-outs.",
+        "Always place a hard or GTT stop-loss below recent swing structure and book partial profits at 2R.",
+    ]
+    if profile.preferred_sectors:
+        suggested_rules.append(f"Prioritize your focus sectors: {', '.join(profile.preferred_sectors)}.")
+
+    return StyleRecommendation(
+        recommended_strategy=recommended,
+        confidence_pct=round(confidence, 1),
+        strategy_affinities=affinities,
+        summary=summary,
+        portfolio_insights=insights,
+        suggested_rules=suggested_rules,
+    )
+
+
+def apply_personal_fit_scores(
+    stocks: List[ScreenedStock],
+    profile: UserProfile,
+    recommendation: StyleRecommendation,
+) -> List[ScreenedStock]:
+    """Score every screened stock (0-100) for personal fit and sort or annotate."""
+    preferred_set = {s.lower() for s in profile.preferred_sectors}
+    rec_strategy = recommendation.recommended_strategy
+
+    for s in stocks:
+        # Base score weighted by user's strategy affinities
+        weighted_setup = (
+            s.trend_pullback_score * (recommendation.strategy_affinities["Trend Pullback"] / 100.0)
+            + s.momentum_breakout_score * (recommendation.strategy_affinities["Momentum Breakout"] / 100.0)
+            + s.mean_reversion_score * (recommendation.strategy_affinities["Mean Reversion"] / 100.0)
+        )
+        # Blend 55% stock's best technical setup + 45% affinity-weighted setup
+        fit = 0.55 * s.best_setup_score + 0.45 * weighted_setup
+        notes: List[str] = []
+
+        if s.best_setup == rec_strategy:
+            fit += 10.0
+            notes.append(f"Matches your #1 strategy ({rec_strategy})")
+
+        if preferred_set:
+            if s.sector.lower() in preferred_set:
+                fit += 10.0
+                notes.append(f"In your preferred sector ({s.sector})")
+            else:
+                fit -= 4.0
+
+        # Volatility match
+        if s.atr_pct <= profile.max_atr_pct:
+            fit += 5.0
+            notes.append(f"Volatility fits comfort (ATR {s.atr_pct:.1f}%)")
+        else:
+            excess = s.atr_pct - profile.max_atr_pct
+            fit -= min(18.0, excess * 5.0)
+            notes.append(f"Higher volatility than target (ATR {s.atr_pct:.1f}%)")
+
+        # Risk tolerance adjustments
+        if profile.risk_tolerance == "Conservative" and s.above_sma200 and s.turnover_cr >= 50:
+            fit += 5.0
+            notes.append("High liquidity & above 200 SMA")
+        elif profile.risk_tolerance == "Aggressive" and s.rs_20d_pct > 4.0:
+            fit += 5.0
+            notes.append(f"Strong alpha leader (+{s.rs_20d_pct:.1f}% 20D RS)")
+
+        # Reward/Risk bonus
+        if s.reward_risk >= 2.0:
+            fit += 4.0
+
+        s.personal_fit_score = round(max(0.0, min(100.0, fit)), 1)
+        s.fit_notes = notes or ["Balanced fit across your criteria"]
+
+        # Position sizing from user's capital & risk %
+        risk_per_share = max(0.01, s.entry_price - s.stop_loss)
+        budget_risk = max(1.0, profile.capital_inr * (profile.risk_per_trade_pct / 100.0))
+        qty_by_risk = int(budget_risk // risk_per_share)
+        max_qty_by_cap = int(profile.capital_inr // max(1.0, s.entry_price))
+        if max_qty_by_cap < 1:
+            s.affordable = False
+            s.suggested_qty = 0
+            s.capital_required = 0.0
+            s.max_risk_inr = 0.0
+            s.expected_profit_t1 = 0.0
+            s.expected_profit_t2 = 0.0
+            s.est_charges_t1 = 0.0
+            s.net_profit_t1 = 0.0
+            s.net_profit_t2 = 0.0
+            s.breakeven_price = 0.0
+            notes.append(f"Share price (₹{s.entry_price:,.0f}) exceeds Swing Capital (₹{profile.capital_inr:,.0f})")
+        else:
+            s.affordable = True
+            s.suggested_qty = max(1, min(qty_by_risk, max_qty_by_cap))
+            s.capital_required = round(s.suggested_qty * s.entry_price, 2)
+            s.max_risk_inr = round(s.suggested_qty * risk_per_share, 2)
+            s.expected_profit_t1 = round(s.suggested_qty * max(0.0, s.target_1 - s.entry_price), 2)
+            s.expected_profit_t2 = round(s.suggested_qty * max(0.0, s.target_2 - s.entry_price), 2)
+            cost_t1 = calculate_groww_delivery_charges(s.entry_price, s.target_1, s.suggested_qty)
+            cost_t2 = calculate_groww_delivery_charges(s.entry_price, s.target_2, s.suggested_qty)
+            s.est_charges_t1 = cost_t1.total_charges
+            s.net_profit_t1 = cost_t1.net_pnl
+            s.net_profit_t2 = cost_t2.net_pnl
+            s.breakeven_price = cost_t1.breakeven_price
+
+        s.fit_notes = notes or ["Balanced fit across your criteria"]
+
+        # Overall automated swing rank score
+        action_bonus = {"ENTER NOW": 7.0, "BUY ON DIP": 3.5, "WAIT FOR BREAKOUT": 3.5}.get(s.action_signal, 0.0)
+        liq_bonus = 3.0 if s.turnover_cr >= 25.0 else (1.0 if s.turnover_cr >= 5.0 else -5.0)
+        weekly_bonus = 2.5 if s.weekly_trend == "Bullish" else (-3.0 if s.weekly_trend == "Bearish" else 0.0)
+        budget_penalty = 0.0 if s.affordable else -20.0
+        overall = 0.50 * s.personal_fit_score + 0.40 * s.best_setup_score + action_bonus + liq_bonus + weekly_bonus + budget_penalty
+        s.overall_rank_score = round(max(0.0, min(100.0, overall)), 1)
+
+    stocks.sort(key=lambda x: (x.overall_rank_score, x.personal_fit_score, x.best_setup_score), reverse=True)
+    refresh_copy_cards(stocks, profile.capital_inr)
+    return stocks
+
+
+def select_diversified_top(stocks: List[ScreenedStock], limit: int = 5, max_per_sector: int = 2) -> List[ScreenedStock]:
+    """Return top `limit` stocks while avoiding > `max_per_sector` picks from the same sector."""
+    chosen: List[ScreenedStock] = []
+    sector_counts: Dict[str, int] = {}
+    overflow: List[ScreenedStock] = []
+    for s in stocks:
+        sec = s.sector or "Other"
+        cnt = sector_counts.get(sec, 0)
+        if cnt < max_per_sector:
+            s.sector_crowded = False
+            chosen.append(s)
+            sector_counts[sec] = cnt + 1
+            if len(chosen) >= limit:
+                return chosen
+        else:
+            s.sector_crowded = True
+            overflow.append(s)
+
+    for s in overflow:
+        if len(chosen) >= limit:
+            break
+        chosen.append(s)
+    return chosen
+
+
+def refresh_copy_cards(stocks: List[ScreenedStock], capital_inr: float) -> None:
+    """Assign ranks, sector crowding tags, and copy-ready trade plan tickets."""
+    sector_counts: Dict[str, int] = {}
+    for idx, s in enumerate(stocks, start=1):
+        s.rank = idx
+        sec = s.sector or "Other"
+        sector_counts[sec] = sector_counts.get(sec, 0) + 1
+        if idx <= 10 and sector_counts[sec] > 2:
+            s.sector_crowded = True
+
+        qty_line = (
+            f"{s.suggested_qty} shares | ₹{s.capital_required:,.2f} "
+            f"(Max Risk: ₹{s.max_risk_inr:,.2f} | Est. Groww Charges: ₹{s.est_charges_t1:,.2f} | Breakeven: ₹{s.breakeven_price:,.2f})"
+            if s.affordable
+            else f"OVER BUDGET (1 share ₹{s.entry_price:,.2f} > Capital ₹{capital_inr:,.2f})"
+        )
+        alerts: List[str] = []
+        if s.earnings_warning:
+            alerts.append(f"EARNINGS: {s.earnings_warning}")
+        if s.dividend_warning:
+            alerts.append(f"DIVIDEND: {s.dividend_warning}")
+        if s.resistance_warning:
+            alerts.append(f"RESISTANCE: {s.resistance_warning}")
+        warn_line = f"\nALERTS: {' | '.join(alerts)}" if alerts else ""
+
+        s.copy_card_text = (
+            f"RANK #{s.rank} | {s.symbol} (NSE) | {s.sector} | Weekly: {s.weekly_trend}\n"
+            f"OVERALL SCORE: {s.overall_rank_score}/100 (Setup: {s.best_setup_score} | Fit: {s.personal_fit_score})\n"
+            f"STRATEGY: {s.best_setup} | HOLD: {s.holding_window}\n"
+            f"SIGNAL: {s.action_signal} | ORDER: {s.order_type}\n"
+            f"WHEN TO ENTER: {s.when_to_enter}\n"
+            f"QTY & CAPITAL: {qty_line}\n"
+            f"STOP LOSS (GTT): ₹{s.stop_loss:,.2f} (-{s.risk_pct:.2f}%)\n"
+            f"TARGET 1 (Book 50%): ₹{s.target_1:,.2f} (+{s.target_1_pct:.2f}% | Net +₹{s.net_profit_t1:,.2f})\n"
+            f"TARGET 2 (Final Exit): ₹{s.target_2:,.2f} (+{s.target_2_pct:.2f}% | Net +₹{s.net_profit_t2:,.2f})\n"
+            f"EXIT & TRAIL: {s.trailing_stop_rule} Time stop: {s.time_stop_days} trading days.\n"
+            f"INVALIDATION: {s.invalidation_rule}{warn_line}"
+        )
