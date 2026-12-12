@@ -9,7 +9,7 @@ import os
 import secrets
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -66,6 +66,16 @@ def init_db() -> None:
                 display_name TEXT NOT NULL,
                 password_hash TEXT NOT NULL,
                 is_guest INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                expires_at TEXT NOT NULL,
                 created_at TEXT NOT NULL
             )
             """
@@ -268,6 +278,70 @@ def create_guest_user() -> Dict[str, Any]:
             (cur.lastrowid,),
         ).fetchone()
     return dict(user_row)
+
+
+def _hash_session_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def create_session_token(user_id: int, ttl_days: int = 7) -> str:
+    """Create a persistent opaque session token valid for `ttl_days`."""
+    init_db()
+    raw_token = secrets.token_urlsafe(24)
+    token_hash = _hash_session_token(raw_token)
+    now = datetime.now()
+    expires = (now + timedelta(days=ttl_days)).isoformat(timespec="seconds")
+    with _get_conn() as conn:
+        conn.execute(
+            "DELETE FROM user_sessions WHERE expires_at <= ?",
+            (now.isoformat(timespec="seconds"),),
+        )
+        conn.execute(
+            """
+            INSERT INTO user_sessions (token_hash, user_id, expires_at, created_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (token_hash, int(user_id), expires, now.isoformat(timespec="seconds")),
+        )
+    return raw_token
+
+
+def get_user_by_session_token(raw_token: str) -> Optional[Dict[str, Any]]:
+    """Return user metadata if `raw_token` matches an active, unexpired session."""
+    if not raw_token or not raw_token.strip():
+        return None
+    init_db()
+    token_hash = _hash_session_token(raw_token.strip())
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    with _get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT u.id, u.username, u.display_name, u.is_guest, u.created_at
+            FROM user_sessions s
+            JOIN users u ON u.id = s.user_id
+            WHERE s.token_hash = ? AND s.expires_at > ?
+            """,
+            (token_hash, now_iso),
+        ).fetchone()
+    if not row:
+        return None
+    return {
+        "id": int(row["id"]),
+        "username": row["username"],
+        "display_name": row["display_name"],
+        "is_guest": bool(row["is_guest"]),
+        "created_at": row["created_at"],
+    }
+
+
+def revoke_session_token(raw_token: str) -> None:
+    """Invalidate a session token on explicit logout."""
+    if not raw_token or not raw_token.strip():
+        return
+    init_db()
+    token_hash = _hash_session_token(raw_token.strip())
+    with _get_conn() as conn:
+        conn.execute("DELETE FROM user_sessions WHERE token_hash = ?", (token_hash,))
 
 
 def load_profile(user_id: int = 1) -> UserProfile:
