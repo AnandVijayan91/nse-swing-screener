@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import html
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -60,21 +61,51 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+        gap: 0.55rem;
+        margin: 0.45rem 0 0.75rem 0;
+    }
+    .kpi-card {
+        background: rgba(30, 41, 59, 0.58);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 0.65rem;
+        padding: 0.6rem 0.75rem;
+    }
+    .kpi-label {
+        font-size: 0.74rem;
+        color: #94a3b8;
+        margin-bottom: 0.15rem;
+        line-height: 1.2;
+    }
+    .kpi-value {
+        font-size: 1.08rem;
+        font-weight: 700;
+        color: #f8fafc;
+        line-height: 1.25;
+        word-break: break-word;
+    }
+    .kpi-sub {
+        font-size: 0.74rem;
+        color: #38bdf8;
+        margin-top: 0.15rem;
+        line-height: 1.2;
+    }
+    .kpi-sub.pos { color: #34d399; }
+    .kpi-sub.neg { color: #f87171; }
     @media (max-width: 768px) {
         .block-container {
             padding: 0.75rem 0.75rem 2.5rem 0.75rem !important;
         }
-        h1 { font-size: 1.45rem !important; line-height: 1.25 !important; }
-        h2 { font-size: 1.2rem !important; }
-        h3 { font-size: 1.05rem !important; }
-        [data-testid="stHorizontalBlock"] {
-            flex-wrap: wrap !important;
-            gap: 0.45rem !important;
+        h1 { font-size: 1.4rem !important; line-height: 1.25 !important; }
+        h2 { font-size: 1.15rem !important; }
+        h3 { font-size: 1.02rem !important; }
+        .kpi-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 0.45rem;
         }
-        [data-testid="stColumn"] {
-            min-width: calc(50% - 0.5rem) !important;
-            flex: 1 1 calc(50% - 0.5rem) !important;
-        }
+        .kpi-value { font-size: 1.0rem; }
         [data-baseweb="tab-list"] {
             overflow-x: auto !important;
             scrollbar-width: none !important;
@@ -85,23 +116,36 @@ st.markdown(
             padding: 0.45rem 0.7rem !important;
             font-size: 0.85rem !important;
         }
-        [data-testid="stMetricValue"] {
-            font-size: 1.15rem !important;
-        }
         [data-testid="stCode"] pre, pre {
-            font-size: 0.75rem !important;
+            font-size: 0.76rem !important;
             white-space: pre-wrap !important;
             word-break: break-word !important;
             overflow-x: auto !important;
         }
-        .stButton > button {
-            min-height: 2.6rem !important;
+        .stButton > button, .stFormSubmitButton > button {
+            min-height: 2.65rem !important;
         }
     }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+
+def _render_kpi_grid(items: List[Tuple[str, str, str, str]]) -> None:
+    """Render responsive metric cards (`(label, value, sub, tone)` where tone is '', 'pos', or 'neg')."""
+    cards_html = []
+    for label, value, sub, tone in items:
+        sub_cls = f"kpi-sub {tone}".strip()
+        sub_html = f'<div class="{sub_cls}">{html.escape(sub)}</div>' if sub else ""
+        cards_html.append(
+            f'<div class="kpi-card">'
+            f'<div class="kpi-label">{html.escape(label)}</div>'
+            f'<div class="kpi-value">{html.escape(value)}</div>'
+            f'{sub_html}'
+            f'</div>'
+        )
+    st.markdown(f'<div class="kpi-grid">{"".join(cards_html)}</div>', unsafe_allow_html=True)
 
 ENV_FILE = Path(__file__).resolve().parent / ".env"
 
@@ -128,17 +172,27 @@ def _render_auth_gate() -> Dict[str, object]:
     if auth_user:
         return auth_user
 
+    st.markdown(
+        """
+        <style>
+        .block-container {
+            max-width: 480px !important;
+            padding-top: 1.5rem !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
     st.title("📈 NSE Swing Screener")
-    st.caption("Sign in, create a free tester account, or start a quick guest session.")
+    st.caption("Live NSE swing setups, personal strategy fit, paper trading & Groww sync.")
 
-    _, mid_col, _ = st.columns([0.5, 2.2, 0.5])
-    with mid_col:
-        login_tab, signup_tab, guest_tab = st.tabs(["🔐 Sign In", "🆕 Create Account", "⚡ Quick Guest"])
+    with st.container(border=True):
+        login_tab, signup_tab = st.tabs(["🔐 Sign In", "🆕 Create Account"])
 
         with login_tab:
             with st.form("login_form"):
                 u_in = st.text_input("Username", placeholder="e.g. anand")
-                p_in = st.text_input("Password", type="password")
+                p_in = st.text_input("Password", type="password", placeholder="Enter your password")
                 if st.form_submit_button("Sign In", type="primary", width="stretch"):
                     user = authenticate_user(u_in, p_in)
                     if user:
@@ -165,11 +219,10 @@ def _render_auth_gate() -> Dict[str, object]:
                         else:
                             st.error(msg)
 
-        with guest_tab:
-            st.write("Start immediately with an isolated temporary workspace (no signup needed).")
-            if st.button("🚀 Continue as Guest", type="primary", width="stretch"):
-                st.session_state["auth_user"] = create_guest_user()
-                st.rerun()
+    st.caption("Want to try right away without creating an account?")
+    if st.button("🚀 Continue as Guest (Isolated Workspace)", type="secondary", width="stretch"):
+        st.session_state["auth_user"] = create_guest_user()
+        st.rerun()
 
     st.stop()
     return {}
@@ -305,11 +358,9 @@ def _render_trade_card(s: ScreenedStock, key_prefix: str, user_id: int, expanded
         "WAIT FOR BREAKOUT": "🟠 WAIT FOR BREAKOUT",
     }.get(s.action_signal, "⚪ WATCHLIST")
 
-    header = (
-        f"#{s.rank} {s.symbol} ({s.sector}) — {badge} | "
-        f"Score: {s.overall_rank_score}/100 | {s.best_setup} | Weekly: {s.weekly_trend}"
-    )
+    header = f"#{s.rank} {s.symbol} • {badge} • {s.overall_rank_score}/100"
     with st.expander(header, expanded=expanded):
+        st.caption(f"**{s.best_setup}** • {s.sector} • Weekly: **{s.weekly_trend}** • Hold: {s.holding_window}")
         if s.earnings_warning:
             st.warning(f"⚠️ Earnings Alert: {s.earnings_warning} — consider waiting until after results to avoid gap risk.")
         if s.dividend_warning:
@@ -318,28 +369,26 @@ def _render_trade_card(s: ScreenedStock, key_prefix: str, user_id: int, expanded
             st.warning(f"⚠️ Overhead Resistance: {s.resistance_warning}")
         if not s.affordable:
             st.warning(f"⚠️ Share price (₹{s.entry_price:,.2f}) exceeds your Swing Capital. Increase capital or focus on affordable picks.")
-        k1, k2, k3 = st.columns(3)
-        k1.metric("Entry Zone", f"₹{s.entry_zone_low:,.2f}–{s.entry_zone_high:,.2f}", s.order_type)
-        k2.metric("Stop Loss (GTT)", f"₹{s.stop_loss:,.2f}", f"-{s.risk_pct:.2f}% | Max -₹{s.max_risk_inr:,.0f}")
-        k3.metric("Target 1 (Net)", f"₹{s.target_1:,.2f}", f"+{s.target_1_pct:.1f}% (Net +₹{s.net_profit_t1:,.0f})")
-        k4, k5 = st.columns(2)
-        k4.metric("Target 2 (Net)", f"₹{s.target_2:,.2f}", f"+{s.target_2_pct:.1f}% (Net +₹{s.net_profit_t2:,.0f})")
-        qty_display = f"{s.suggested_qty} shares" if s.affordable else "0 (Over Budget)"
-        k5.metric("Qty & Breakeven", qty_display, f"₹{s.capital_required:,.0f} | BE ₹{s.breakeven_price:,.2f}")
 
-        d1, d2 = st.columns(2)
-        with d1:
-            st.markdown(f"**When to Enter:** {s.when_to_enter}")
-            st.markdown(f"**Why This Setup:** {' • '.join(s.reasons)}")
-        with d2:
-            st.markdown(f"**When to Exit:** {s.when_to_exit}")
-            st.markdown(f"**Trailing & Costs:** {s.trailing_stop_rule} Est. Groww fees at T1: ₹{s.est_charges_t1:,.2f}. {s.invalidation_rule}")
+        qty_display = f"{s.suggested_qty} sh" if s.affordable else "Over Budget"
+        _render_kpi_grid(
+            [
+                ("Entry Zone", f"₹{s.entry_zone_low:,.2f}–{s.entry_zone_high:,.2f}", s.order_type, ""),
+                ("Stop Loss (GTT)", f"₹{s.stop_loss:,.2f}", f"-{s.risk_pct:.2f}% | Max -₹{s.max_risk_inr:,.0f}", "neg"),
+                ("Target 1 (Net)", f"₹{s.target_1:,.2f}", f"+{s.target_1_pct:.1f}% (Net +₹{s.net_profit_t1:,.0f})", "pos"),
+                ("Target 2 (Net)", f"₹{s.target_2:,.2f}", f"+{s.target_2_pct:.1f}% (Net +₹{s.net_profit_t2:,.0f})", "pos"),
+                ("Qty & Breakeven", qty_display, f"Cap ₹{s.capital_required:,.0f} | BE ₹{s.breakeven_price:,.2f}", ""),
+            ]
+        )
 
-        c_code, c_btn = st.columns([3.3, 1.2])
-        with c_code:
-            st.code(s.copy_card_text, language="text")
-        with c_btn:
-            st.write("")
+        st.markdown(f"**When to Enter:** {s.when_to_enter}")
+        st.markdown(f"**When to Exit:** {s.when_to_exit}")
+        st.markdown(f"**Trailing & Fees:** {s.trailing_stop_rule} Est. Groww fees: ₹{s.est_charges_t1:,.2f}. {s.invalidation_rule}")
+        st.markdown(f"**Why This Setup:** {' • '.join(s.reasons)}")
+
+        st.code(s.copy_card_text, language="text")
+        b_col1, b_col2 = st.columns(2)
+        with b_col1:
             if st.button("📝 Paper Trade", key=f"{key_prefix}_paper_{s.symbol}", width="stretch"):
                 upsert_tracked_stock(
                     symbol=s.symbol,
@@ -357,6 +406,7 @@ def _render_trade_card(s: ScreenedStock, key_prefix: str, user_id: int, expanded
                     user_id=user_id,
                 )
                 st.success(f"Opened Paper Trade for {s.symbol}!")
+        with b_col2:
             if st.button("📌 Live Watchlist", key=f"{key_prefix}_trk_{s.symbol}", width="stretch"):
                 upsert_tracked_stock(
                     symbol=s.symbol,
@@ -633,14 +683,18 @@ stocks_by_symbol: Dict[str, ScreenedStock] = {s.symbol: s for s in stocks}
 st.title("📈 NSE Swing Screener")
 
 if regime:
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Nifty 50", f"{regime.nifty_close:,.2f}", f"{regime.nifty_ret_20d:+.2f}% (20D)")
-    c2.metric("Nifty RSI (14)", f"{regime.nifty_rsi14:.1f}")
-    c3.metric("India VIX", f"{regime.india_vix:.2f}" if regime.india_vix is not None else "N/A")
-    c4, c5 = st.columns(2)
-    c4.metric("Market Regime", regime.regime_label)
-    c5.metric("Best Style For You", recommendation.recommended_strategy, f"{recommendation.confidence_pct:.0f}% match")
+    ret_tone = "pos" if regime.nifty_ret_20d >= 0 else "neg"
+    _render_kpi_grid(
+        [
+            ("Nifty 50", f"{regime.nifty_close:,.2f}", f"{regime.nifty_ret_20d:+.2f}% (20D)", ret_tone),
+            ("Nifty RSI (14)", f"{regime.nifty_rsi14:.1f}", "Momentum", ""),
+            ("India VIX", f"{regime.india_vix:.2f}" if regime.india_vix is not None else "N/A", "Volatility", ""),
+            ("Market Regime", regime.regime_label, "Trend Bias", "pos" if "Bullish" in regime.regime_label else ""),
+            ("Best Style For You", recommendation.recommended_strategy, f"{recommendation.confidence_pct:.0f}% match", "pos"),
+        ]
+    )
     st.info(f"**Market Pulse:** {regime.regime_advice}")
+st.caption("💡 Open the **☰ sidebar** (top-left) to switch NSE index (Nifty 50/100/500), refresh live prices, or edit your capital & risk profile.")
 
 tab1, tab2, tab3, tab4 = st.tabs(
     [
@@ -715,9 +769,9 @@ with tab1:
             _render_trade_card(top_stock, key_prefix=f"tab1_card_{idx}", user_id=CURRENT_USER_ID, expanded=(idx < 2))
 
         st.subheader("Top 15 Ranked Summary Table")
-        compact_tab1 = st.checkbox("Compact mobile table", value=False, key="tab1_compact_tbl")
+        full_cols_tab1 = st.toggle("Show all 35 technical columns", value=False, key="tab1_full_tbl")
         st.dataframe(
-            _stocks_to_compact_df(top_pool[:15]) if compact_tab1 else _stocks_to_df(top_pool[:15]),
+            _stocks_to_df(top_pool[:15]) if full_cols_tab1 else _stocks_to_compact_df(top_pool[:15]),
             width="stretch",
             hide_index=True,
         )
@@ -778,7 +832,6 @@ with tab2:
     with f_sec1:
         sector_filter = st.multiselect("Filter Sectors", options=available_sectors, default=[])
     with f_sec2:
-        st.write("")
         only_affordable_tab2 = st.checkbox("Affordable Only (≤ Capital)", value=False, key="tab2_only_affordable")
 
     filtered = [
@@ -811,13 +864,14 @@ with tab2:
     filtered.sort(key=sort_key_map[sort_by], reverse=True)
 
     st.caption(f"Showing **{len(filtered)}** of {len(stocks)} scanned NSE stocks.")
-    compact_tab2 = st.checkbox("Compact mobile table", value=False, key="tab2_compact_tbl")
+    full_cols_tab2 = st.toggle("Show all 35 technical columns", value=False, key="tab2_full_tbl")
     df_filtered = _stocks_to_df(filtered)
-    df_display = _stocks_to_compact_df(filtered) if compact_tab2 else df_filtered
+    df_display = df_filtered if full_cols_tab2 else _stocks_to_compact_df(filtered)
     st.dataframe(df_display, width="stretch", hide_index=True, height=440)
 
     if not df_filtered.empty:
-        c_exp, c_trk1, c_trk2 = st.columns([1, 1.5, 1])
+        sym_add = st.selectbox("Inspect / Copy / Track Stock", options=[s.symbol for s in filtered], key="tab2_sym_add")
+        c_exp, c_trk2 = st.columns(2)
         with c_exp:
             csv_bytes = df_filtered.to_csv(index=False).encode("utf-8")
             st.download_button(
@@ -827,10 +881,7 @@ with tab2:
                 mime="text/csv",
                 width="stretch",
             )
-        with c_trk1:
-            sym_add = st.selectbox("Inspect / Copy / Track Stock", options=[s.symbol for s in filtered], key="tab2_sym_add")
         with c_trk2:
-            st.write("")
             if st.button("➕ Track Selected Stock", key="tab2_track_btn", width="stretch"):
                 chosen = stocks_by_symbol[sym_add]
                 upsert_tracked_stock(
@@ -879,14 +930,18 @@ with tab3:
                     active_stock = apply_personal_fit_scores([active_stock], current_profile, recommendation)[0]
 
     if active_stock and active_df is not None:
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Close", f"₹{active_stock.close:,.2f}", f"{active_stock.change_1d_pct:+.2f}%")
-        m2.metric("Personal Fit", f"{active_stock.personal_fit_score}/100")
-        m3.metric("Best Setup", active_stock.best_setup, f"Score {active_stock.best_setup_score}")
-        m4, m5, m6 = st.columns(3)
-        m4.metric("RSI (14)", f"{active_stock.rsi_14}")
-        m5.metric("ATR %", f"{active_stock.atr_pct}%")
-        m6.metric("60D RS vs Nifty", f"{active_stock.rs_60d_pct:+.1f}%")
+        chg_tone = "pos" if active_stock.change_1d_pct >= 0 else "neg"
+        rs_tone = "pos" if active_stock.rs_60d_pct >= 0 else "neg"
+        _render_kpi_grid(
+            [
+                ("Close", f"₹{active_stock.close:,.2f}", f"{active_stock.change_1d_pct:+.2f}% today", chg_tone),
+                ("Personal Fit", f"{active_stock.personal_fit_score}/100", f"Rank #{active_stock.rank}", ""),
+                ("Best Setup", active_stock.best_setup, f"Score {active_stock.best_setup_score}", ""),
+                ("RSI (14)", f"{active_stock.rsi_14}", f"Weekly: {active_stock.weekly_trend}", ""),
+                ("ATR %", f"{active_stock.atr_pct}%", "Daily Volatility", ""),
+                ("60D RS vs Nifty", f"{active_stock.rs_60d_pct:+.1f}%", "Relative Strength", rs_tone),
+            ]
+        )
 
         st.plotly_chart(
             _plot_stock_chart(active_sym, active_df, stop_loss=active_stock.stop_loss, target_1=active_stock.target_1),
@@ -1141,11 +1196,16 @@ with tab4:
     if perf["closed_trades"] > 0:
         st.divider()
         st.subheader(f"📈 Realized Performance Journal ({mode_filter})")
-        pm1, pm2, pm3, pm4 = st.columns(4)
-        pm1.metric("Closed Trades", perf["closed_trades"], f"{perf['wins']}W / {perf['losses']}L")
-        pm2.metric("Win Rate", f"{perf['win_rate_pct']}%")
-        pm3.metric("Total Net P&L", f"₹{perf['total_net_pnl']:,.2f}")
-        pm4.metric("Avg R-Multiple", f"{perf['avg_r']:+.2f}R")
+        pnl_tone = "pos" if perf["total_net_pnl"] >= 0 else "neg"
+        r_tone = "pos" if perf["avg_r"] >= 0 else "neg"
+        _render_kpi_grid(
+            [
+                ("Closed Trades", str(perf["closed_trades"]), f"{perf['wins']}W / {perf['losses']}L", ""),
+                ("Win Rate", f"{perf['win_rate_pct']}%", "Realized", ""),
+                ("Total Net P&L", f"₹{perf['total_net_pnl']:,.2f}", "After Delivery Fees", pnl_tone),
+                ("Avg R-Multiple", f"{perf['avg_r']:+.2f}R", "Risk Adjusted", r_tone),
+            ]
+        )
 
         eq_df = pd.DataFrame(perf["equity_curve"])
         fig_eq = go.Figure(
@@ -1197,11 +1257,14 @@ with tab4:
         g_count = len(st.session_state.get("groww_holdings", []))
         sync_at = st.session_state.get("groww_sync_time", "")
         if g_margin:
-            mc1, mc2, mc3, mc4 = st.columns(4)
-            mc1.metric("Groww Status", "Connected", f"Synced {sync_at}")
-            mc2.metric("Clear Cash", f"₹{g_margin.clear_cash:,.2f}")
-            mc3.metric("Equity CNC Available", f"₹{g_margin.cnc_balance_available:,.2f}")
-            mc4.metric("Equity Holdings", f"{g_count}")
+            _render_kpi_grid(
+                [
+                    ("Groww Status", "Connected", f"Synced {sync_at}", "pos"),
+                    ("Clear Cash", f"₹{g_margin.clear_cash:,.2f}", "Total Cash", ""),
+                    ("Equity CNC Avail", f"₹{g_margin.cnc_balance_available:,.2f}", "For Delivery Swings", "pos"),
+                    ("Equity Holdings", str(g_count), "Demat + Cash Pos", ""),
+                ]
+            )
             if g_margin.cnc_balance_available > 0 and st.button("💰 Use Groww CNC Balance as My Swing Capital"):
                 updated_prof = UserProfile(
                     risk_tolerance=current_profile.risk_tolerance,
