@@ -54,7 +54,53 @@ st.set_page_config(
     page_title="NSE Swing Screener & Groww Tracker",
     page_icon="📈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
+)
+
+st.markdown(
+    """
+    <style>
+    @media (max-width: 768px) {
+        .block-container {
+            padding: 0.75rem 0.75rem 2.5rem 0.75rem !important;
+        }
+        h1 { font-size: 1.45rem !important; line-height: 1.25 !important; }
+        h2 { font-size: 1.2rem !important; }
+        h3 { font-size: 1.05rem !important; }
+        [data-testid="stHorizontalBlock"] {
+            flex-wrap: wrap !important;
+            gap: 0.45rem !important;
+        }
+        [data-testid="stColumn"] {
+            min-width: calc(50% - 0.5rem) !important;
+            flex: 1 1 calc(50% - 0.5rem) !important;
+        }
+        [data-baseweb="tab-list"] {
+            overflow-x: auto !important;
+            scrollbar-width: none !important;
+            gap: 0.25rem !important;
+        }
+        [data-baseweb="tab"] {
+            white-space: nowrap !important;
+            padding: 0.45rem 0.7rem !important;
+            font-size: 0.85rem !important;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: 1.15rem !important;
+        }
+        [data-testid="stCode"] pre, pre {
+            font-size: 0.75rem !important;
+            white-space: pre-wrap !important;
+            word-break: break-word !important;
+            overflow-x: auto !important;
+        }
+        .stButton > button {
+            min-height: 2.6rem !important;
+        }
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 ENV_FILE = Path(__file__).resolve().parent / ".env"
@@ -82,10 +128,10 @@ def _render_auth_gate() -> Dict[str, object]:
     if auth_user:
         return auth_user
 
-    st.title("📈 NSE Swing Trading Screener & Portfolio Tracker")
-    st.caption("Sign in or create a free tester account so your profile, watchlist, paper trades, and journal stay isolated.")
+    st.title("📈 NSE Swing Screener")
+    st.caption("Sign in, create a free tester account, or start a quick guest session.")
 
-    _, mid_col, _ = st.columns([1, 1.6, 1])
+    _, mid_col, _ = st.columns([0.5, 2.2, 0.5])
     with mid_col:
         login_tab, signup_tab, guest_tab = st.tabs(["🔐 Sign In", "🆕 Create Account", "⚡ Quick Guest"])
 
@@ -228,6 +274,29 @@ def _stocks_to_df(stocks: List[ScreenedStock]) -> pd.DataFrame:
     )
 
 
+def _stocks_to_compact_df(stocks: List[ScreenedStock]) -> pd.DataFrame:
+    """Compact mobile-friendly summary table."""
+    if not stocks:
+        return pd.DataFrame()
+    return pd.DataFrame(
+        [
+            {
+                "Rk": s.rank,
+                "Symbol": s.symbol,
+                "Signal": s.action_signal,
+                "Close": s.close,
+                "Score": s.overall_rank_score,
+                "Setup": s.best_setup,
+                "Qty": s.suggested_qty,
+                "SL": s.stop_loss,
+                "T1": s.target_1,
+                "R:R": s.reward_risk,
+            }
+            for s in stocks
+        ]
+    )
+
+
 def _render_trade_card(s: ScreenedStock, key_prefix: str, user_id: int, expanded: bool = False) -> None:
     """Render an actionable, copy-ready swing trade card for one stock."""
     badge = {
@@ -249,10 +318,11 @@ def _render_trade_card(s: ScreenedStock, key_prefix: str, user_id: int, expanded
             st.warning(f"⚠️ Overhead Resistance: {s.resistance_warning}")
         if not s.affordable:
             st.warning(f"⚠️ Share price (₹{s.entry_price:,.2f}) exceeds your Swing Capital. Increase capital or focus on affordable picks.")
-        k1, k2, k3, k4, k5 = st.columns(5)
+        k1, k2, k3 = st.columns(3)
         k1.metric("Entry Zone", f"₹{s.entry_zone_low:,.2f}–{s.entry_zone_high:,.2f}", s.order_type)
         k2.metric("Stop Loss (GTT)", f"₹{s.stop_loss:,.2f}", f"-{s.risk_pct:.2f}% | Max -₹{s.max_risk_inr:,.0f}")
         k3.metric("Target 1 (Net)", f"₹{s.target_1:,.2f}", f"+{s.target_1_pct:.1f}% (Net +₹{s.net_profit_t1:,.0f})")
+        k4, k5 = st.columns(2)
         k4.metric("Target 2 (Net)", f"₹{s.target_2:,.2f}", f"+{s.target_2_pct:.1f}% (Net +₹{s.net_profit_t2:,.0f})")
         qty_display = f"{s.suggested_qty} shares" if s.affordable else "0 (Over Budget)"
         k5.metric("Qty & Breakeven", qty_display, f"₹{s.capital_required:,.0f} | BE ₹{s.breakeven_price:,.2f}")
@@ -388,10 +458,11 @@ def _plot_stock_chart(symbol: str, df: pd.DataFrame, stop_loss: float = 0.0, tar
         fig.add_hline(y=30, line_dash="dot", line_color="#10b981", row=3, col=1)
 
     fig.update_layout(
-        height=720,
+        height=560,
+        dragmode=False,
         xaxis_rangeslider_visible=False,
         template="plotly_dark",
-        margin=dict(l=20, r=20, t=40, b=20),
+        margin=dict(l=8, r=8, t=34, b=10),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
     )
     return fig
@@ -559,23 +630,24 @@ refresh_copy_cards(stocks, current_profile.capital_inr)
 stocks_by_symbol: Dict[str, ScreenedStock] = {s.symbol: s for s in stocks}
 
 # --- MAIN HEADER & MARKET REGIME ---
-st.title("📈 NSE Swing Trading Screener & Portfolio Tracker")
+st.title("📈 NSE Swing Screener")
 
 if regime:
-    c1, c2, c3, c4, c5 = st.columns(5)
+    c1, c2, c3 = st.columns(3)
     c1.metric("Nifty 50", f"{regime.nifty_close:,.2f}", f"{regime.nifty_ret_20d:+.2f}% (20D)")
     c2.metric("Nifty RSI (14)", f"{regime.nifty_rsi14:.1f}")
     c3.metric("India VIX", f"{regime.india_vix:.2f}" if regime.india_vix is not None else "N/A")
+    c4, c5 = st.columns(2)
     c4.metric("Market Regime", regime.regime_label)
     c5.metric("Best Style For You", recommendation.recommended_strategy, f"{recommendation.confidence_pct:.0f}% match")
     st.info(f"**Market Pulse:** {regime.regime_advice}")
 
 tab1, tab2, tab3, tab4 = st.tabs(
     [
-        "🧭 Personal Fit & Advisor",
-        "🔍 Swing Screener",
-        "📊 Chart & Trade Plan",
-        "💼 My Tracker & Groww Sync",
+        "🧭 Advisor",
+        "🔍 Screener",
+        "📊 Chart & Plan",
+        "💼 Tracker & Groww",
     ]
 )
 
@@ -614,8 +686,8 @@ with tab1:
                 marker_color=["#10b981" if s == recommendation.recommended_strategy else "#3b82f6" for s in aff_df["Strategy"]],
             )
         )
-        fig_aff.update_layout(height=250, template="plotly_dark", margin=dict(l=10, r=10, t=10, b=10), xaxis=dict(range=[0, 100]))
-        st.plotly_chart(fig_aff, width="stretch")
+        fig_aff.update_layout(height=230, dragmode=False, template="plotly_dark", margin=dict(l=8, r=8, t=10, b=10), xaxis=dict(range=[0, 100]))
+        st.plotly_chart(fig_aff, width="stretch", config={"displayModeBar": False, "scrollZoom": False})
 
     st.divider()
     st.subheader("🏆 Top Ranked Swing Trade Plans (Ready to Copy & Execute)")
@@ -643,8 +715,9 @@ with tab1:
             _render_trade_card(top_stock, key_prefix=f"tab1_card_{idx}", user_id=CURRENT_USER_ID, expanded=(idx < 2))
 
         st.subheader("Top 15 Ranked Summary Table")
+        compact_tab1 = st.checkbox("Compact mobile table", value=False, key="tab1_compact_tbl")
         st.dataframe(
-            _stocks_to_df(top_pool[:15]),
+            _stocks_to_compact_df(top_pool[:15]) if compact_tab1 else _stocks_to_df(top_pool[:15]),
             width="stretch",
             hide_index=True,
         )
@@ -684,19 +757,21 @@ with tab1:
 # =====================================================================
 with tab2:
     st.subheader("Full NSE Swing Screener")
-    f1, f2, f3, f4, f5, f6 = st.columns(6)
+    f1, f2, f3 = st.columns(3)
     with f1:
         setup_filter = st.selectbox("Strategy Filter", ["All", "Trend Pullback", "Momentum Breakout", "Mean Reversion"])
     with f2:
         action_filter = st.selectbox("Entry Timing", ["All", "ENTER NOW", "BUY ON DIP", "WAIT FOR BREAKOUT", "WATCHLIST"])
     with f3:
-        min_fit = st.slider("Min Personal Fit", 0, 95, 45)
-    with f4:
-        min_setup_score = st.slider("Min Setup Score", 0, 95, 40)
-    with f5:
-        min_turnover = st.number_input("Min Turnover (₹ Cr)", min_value=0.0, value=5.0, step=5.0)
-    with f6:
         search_q = st.text_input("Search Symbol / Name", placeholder="RELIANCE, IT...")
+
+    f4, f5, f6 = st.columns(3)
+    with f4:
+        min_fit = st.slider("Min Personal Fit", 0, 95, 45)
+    with f5:
+        min_setup_score = st.slider("Min Setup Score", 0, 95, 40)
+    with f6:
+        min_turnover = st.number_input("Min Turnover (₹ Cr)", min_value=0.0, value=5.0, step=5.0)
 
     available_sectors = sorted({s.sector for s in stocks if s.sector})
     f_sec1, f_sec2 = st.columns([3, 1])
@@ -736,8 +811,10 @@ with tab2:
     filtered.sort(key=sort_key_map[sort_by], reverse=True)
 
     st.caption(f"Showing **{len(filtered)}** of {len(stocks)} scanned NSE stocks.")
+    compact_tab2 = st.checkbox("Compact mobile table", value=False, key="tab2_compact_tbl")
     df_filtered = _stocks_to_df(filtered)
-    st.dataframe(df_filtered, width="stretch", hide_index=True, height=440)
+    df_display = _stocks_to_compact_df(filtered) if compact_tab2 else df_filtered
+    st.dataframe(df_display, width="stretch", hide_index=True, height=440)
 
     if not df_filtered.empty:
         c_exp, c_trk1, c_trk2 = st.columns([1, 1.5, 1])
@@ -802,10 +879,11 @@ with tab3:
                     active_stock = apply_personal_fit_scores([active_stock], current_profile, recommendation)[0]
 
     if active_stock and active_df is not None:
-        m1, m2, m3, m4, m5, m6 = st.columns(6)
+        m1, m2, m3 = st.columns(3)
         m1.metric("Close", f"₹{active_stock.close:,.2f}", f"{active_stock.change_1d_pct:+.2f}%")
         m2.metric("Personal Fit", f"{active_stock.personal_fit_score}/100")
         m3.metric("Best Setup", active_stock.best_setup, f"Score {active_stock.best_setup_score}")
+        m4, m5, m6 = st.columns(3)
         m4.metric("RSI (14)", f"{active_stock.rsi_14}")
         m5.metric("ATR %", f"{active_stock.atr_pct}%")
         m6.metric("60D RS vs Nifty", f"{active_stock.rs_60d_pct:+.1f}%")
@@ -813,6 +891,7 @@ with tab3:
         st.plotly_chart(
             _plot_stock_chart(active_sym, active_df, stop_loss=active_stock.stop_loss, target_1=active_stock.target_1),
             width="stretch",
+            config={"displayModeBar": False, "scrollZoom": False},
         )
 
         p_col1, p_col2 = st.columns(2)
@@ -922,10 +1001,11 @@ with tab4:
     # Add/Update Stock Form
     with st.expander("➕ Add or Update a Tracked / Paper Trade Manually", expanded=False):
         with st.form("manual_track_form"):
-            fc1, fc2, fc3, fc4, fc5 = st.columns(5)
+            fc1, fc2, fc3 = st.columns(3)
             f_sym = fc1.text_input("NSE Symbol", placeholder="RELIANCE")
             f_mode = fc2.selectbox("Mode", ["Paper", "Live"])
             f_status = fc3.selectbox("Status", ["Open", "Watching", "Closed"])
+            fc4, fc5 = st.columns(2)
             f_setup = fc4.selectbox("Setup", ["Trend Pullback", "Momentum Breakout", "Mean Reversion", "Long-term / Other"])
             f_qty = fc5.number_input("Quantity", min_value=0, value=10, step=1)
 
@@ -1077,8 +1157,8 @@ with tab4:
                 line=dict(color="#10b981", width=2.5),
             )
         )
-        fig_eq.update_layout(height=260, template="plotly_dark", margin=dict(l=15, r=15, t=20, b=15), xaxis_title="Closed Trade #", yaxis_title="Cumulative Net P&L (₹)")
-        st.plotly_chart(fig_eq, width="stretch")
+        fig_eq.update_layout(height=240, dragmode=False, template="plotly_dark", margin=dict(l=10, r=10, t=20, b=15), xaxis_title="Closed Trade #", yaxis_title="Cumulative Net P&L (₹)")
+        st.plotly_chart(fig_eq, width="stretch", config={"displayModeBar": False, "scrollZoom": False})
 
     st.divider()
     st.subheader("🔔 Automated Daily Alerts & Digest")
