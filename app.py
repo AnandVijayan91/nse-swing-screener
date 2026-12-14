@@ -17,6 +17,7 @@ import streamlit as st
 from src.alerts import dispatch_digest
 from src.backtester import backtest_stock, backtest_universe, summarize_r_trades
 from src.charges import calculate_groww_delivery_charges
+from src.fundamentals import build_decision_card, fetch_fundamentals
 from src.groww_client import GrowwAuthError, GrowwClient, GrowwHolding, GrowwMargin, generate_access_token
 from src.indicators import compute_indicators
 from src.nse_universe import StockMeta, build_sector_lookup, get_universe, strip_exchange_suffix, to_yf_ticker
@@ -755,6 +756,93 @@ tab1, tab2, tab3, tab4 = st.tabs(
     ]
 )
 
+
+def _fmt_metric(value, suffix="", decimals=1):
+    return "N/A" if value is None else f"{value:,.{decimals}f}{suffix}"
+
+
+def _render_decision_card(stock: ScreenedStock, regime_label: str = "") -> None:
+    """Render the Phase 1 fundamental + technical decision card on demand."""
+    st.markdown("### 🧭 Decision Card")
+    st.caption(
+        "Fundamentals are fetched only for the selected stock and cached for 7 days, "
+        "so broad scans stay fast. Missing data lowers confidence instead of being guessed."
+    )
+    cache = st.session_state.setdefault("decision_fundamentals", {})
+    load_col, refresh_col = st.columns(2)
+    with load_col:
+        load = st.button("Load Decision Card", key=f"decision_load_{stock.symbol}", width="stretch")
+    with refresh_col:
+        refresh = st.button("Refresh Fundamentals", key=f"decision_refresh_{stock.symbol}", width="stretch")
+    if load or refresh:
+        with st.spinner(f"Checking fundamentals for {stock.symbol}..."):
+            try:
+                cache[stock.symbol] = fetch_fundamentals(stock.symbol, force_refresh=refresh)
+            except Exception as exc:
+                st.error(f"Could not fetch fundamentals for {stock.symbol}: {exc}")
+                return
+    fundamental = cache.get(stock.symbol)
+    if fundamental is None:
+        st.info("Tap **Load Decision Card** to check quality, growth, safety, valuation, red flags, and vetoes.")
+        return
+
+    technical_score = stock.overall_rank_score or stock.best_setup_score
+    card = build_decision_card(
+        fundamental,
+        technical_score=technical_score,
+        action_signal=stock.action_signal,
+        avg_turnover_cr=stock.turnover_cr,
+        earnings_warning=stock.earnings_warning,
+        market_regime=regime_label,
+    )
+    action_icon = {
+        "BUY CANDIDATE": "🟢",
+        "WATCH": "🟡",
+        "WAIT": "🟠",
+        "AVOID": "🔴",
+    }.get(card.action, "⚪")
+    st.markdown(f"#### {action_icon} {card.action} — Decision Score {card.decision_score}/100")
+    _render_kpi_grid([
+        ("Technical", f"{card.technical_score}/100", stock.best_setup, ""),
+        ("Fundamental", f"{card.fundamental_score}/100", f"Confidence {card.confidence_pct}%", ""),
+        ("Quality", f"{fundamental.quality_score}/100", "ROE/ROCE/margins/cash", ""),
+        ("Growth", f"{fundamental.growth_score}/100", "Revenue & profit", ""),
+        ("Safety", f"{fundamental.safety_score}/100" if fundamental.safety_score else "N/A", "Debt & coverage" if fundamental.safety_score else "Financial-sector model pending", ""),
+        ("Valuation", f"{fundamental.valuation_score}/100", "PE/PEG/EV-EBITDA/PB", ""),
+        ("Liquidity", f"{card.liquidity_score}/100", f"₹{stock.turnover_cr:.2f} Cr/day", ""),
+    ])
+    if card.vetoes:
+        st.error("**Hard vetoes:** " + " • ".join(card.vetoes))
+    if card.reasons:
+        st.markdown("**Why:**")
+        for reason in card.reasons:
+            st.markdown(f"- {reason}")
+
+    rows = [
+        ("Market cap", _fmt_metric(fundamental.market_cap_cr, " Cr", 0)),
+        ("PE / Forward PE", f"{_fmt_metric(fundamental.pe)} / {_fmt_metric(fundamental.forward_pe)}"),
+        ("PEG", _fmt_metric(fundamental.peg, "", 2)),
+        ("Price/Book", _fmt_metric(fundamental.price_to_book, "", 2)),
+        ("EV/EBITDA", _fmt_metric(fundamental.ev_ebitda)),
+        ("ROE / ROCE", f"{_fmt_metric(fundamental.roe_pct, '%')} / {_fmt_metric(fundamental.roce_pct, '%')}"),
+        ("Operating / Net margin", f"{_fmt_metric(fundamental.operating_margin_pct, '%')} / {_fmt_metric(fundamental.net_margin_pct, '%')}"),
+        ("Revenue growth / CAGR", f"{_fmt_metric(fundamental.revenue_growth_pct, '%')} / {_fmt_metric(fundamental.revenue_cagr_pct, '%')}"),
+        ("Earnings growth / Profit CAGR", f"{_fmt_metric(fundamental.earnings_growth_pct, '%')} / {_fmt_metric(fundamental.profit_cagr_pct, '%')}"),
+        ("Debt/Equity", _fmt_metric(fundamental.debt_to_equity, "", 2)),
+        ("Current ratio", _fmt_metric(fundamental.current_ratio, "", 2)),
+        ("Interest coverage", _fmt_metric(fundamental.interest_coverage, "x", 2)),
+        ("Net debt/EBITDA", _fmt_metric(fundamental.net_debt_ebitda, "x", 2)),
+        ("OCF / Net income", _fmt_metric(fundamental.ocf_to_net_income, "x", 2)),
+        ("Free cash flow", _fmt_metric(fundamental.free_cash_flow_cr, " Cr", 0)),
+        ("Insider/promoter holding", _fmt_metric(fundamental.promoter_holding_pct, "%")),
+        ("Dividend yield", _fmt_metric(fundamental.dividend_yield_pct, "%", 2)),
+    ]
+    st.dataframe(pd.DataFrame(rows, columns=["Metric", "Value"]), width="stretch", hide_index=True)
+    st.caption(
+        f"Source: {fundamental.source} • Fetched: {fundamental.fetched_at or 'cached'} • "
+        "Decision support only; verify results, announcements, and corporate actions before trading."
+    )
+
 # =====================================================================
 # TAB 1: PERSONAL FIT & STRATEGY ADVISOR
 # =====================================================================
@@ -1022,6 +1110,8 @@ with tab3:
                 ("60D RS vs Nifty", f"{active_stock.rs_60d_pct:+.1f}%", "Relative Strength", rs_tone),
             ]
         )
+
+        _render_decision_card(active_stock, regime.regime_label if regime else "")
 
         st.plotly_chart(
             _plot_stock_chart(active_sym, active_df, stop_loss=active_stock.stop_loss, target_1=active_stock.target_1),

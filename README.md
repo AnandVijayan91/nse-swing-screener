@@ -22,7 +22,13 @@ An interactive Python + Streamlit swing trading screener built specifically for 
    - Optional Chartink-style preset: within an adjustable distance (up to 25%) of the 250-day high, close above ₹20 and the 20 EMA, weekly RSI below 85, weekly higher high, previous-day volume above 70,000, and previous-week volume above 200,000.
    - Quantity is capped by both risk per trade and a configurable maximum allocation per stock (20% by default). Quantity can be 0 when even one share exceeds those limits.
 
-5. **Automated Daily Alerts (`notify.py`)**
+5. **Phase 1 Decision Card**
+   - In Chart & Trade Plan, load a selected stock's fundamental quality, growth, balance-sheet safety, and valuation scores.
+   - Checks ROE/ROCE, margins, cash conversion, revenue/profit CAGR, debt, interest coverage, PE/PEG, EV/EBITDA, and price/book.
+   - Combines fundamentals with technical score, liquidity, earnings-event risk, and market regime into **BUY CANDIDATE / WATCH / WAIT / AVOID**, with hard vetoes and data-confidence shown.
+   - Fundamentals are fetched per selected stock from Yahoo Finance and cached for seven days; missing data lowers confidence rather than being guessed.
+
+6. **Automated Daily Alerts (`notify.py`)**
    - Run `python notify.py` (or schedule via Windows Task Scheduler at 3:45 PM IST) to save `data/latest_digest.txt` and dispatch urgent SL/Target alerts + Top 3 setups via Windows Toast, Telegram, or Email SMTP.
 
 ## Quick Start
