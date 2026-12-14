@@ -1,6 +1,6 @@
 import unittest
 
-from src.fundamentals import FundamentalSnapshot, build_decision_card, score_fundamentals
+from src.fundamentals import FundamentalSnapshot, _cagr, build_decision_card, score_fundamentals
 
 
 class TestDecisionCard(unittest.TestCase):
@@ -27,6 +27,19 @@ class TestDecisionCard(unittest.TestCase):
         ))
         self.assertTrue(weak.vetoes)
         self.assertEqual(build_decision_card(weak, 95, "ENTER NOW", 20).action, "AVOID")
+
+
+    def test_cagr_keeps_period_count_with_negative_middle_year(self):
+        # 25 -> -50 -> 50 -> 100 over 3 intervals is 58.7%, not 100%.
+        self.assertAlmostEqual(_cagr([100, -50, 50, 25]), 58.7, places=1)
+        self.assertIsNone(_cagr([-10, 50, 25]))
+
+    def test_low_debt_company_is_not_vetoed(self):
+        # Yahoo debtToEquity 3.405 for HUL means 0.034x after /100 scaling.
+        hul = score_fundamentals(FundamentalSnapshot(
+            symbol="HINDUNILVR", sector="Consumer Defensive", debt_to_equity=0.034,
+        ))
+        self.assertEqual(hul.vetoes, [])
 
 
 if __name__ == "__main__":

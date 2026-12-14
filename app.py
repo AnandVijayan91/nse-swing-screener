@@ -57,15 +57,19 @@ load_dotenv()
 init_db()
 
 st.set_page_config(
-    page_title="NSE Swing Screener & Groww Tracker",
+    page_title="Swing Helper",
     page_icon="📈",
     layout="wide",
-    initial_sidebar_state="auto",
+    initial_sidebar_state="collapsed",
 )
 
 st.markdown(
     """
     <style>
+    .block-container { max-width: 1080px; padding-top: 1.2rem; }
+    .stButton > button { min-height: 2.8rem; border-radius: 0.8rem; font-weight: 650; }
+    div[data-testid="stRadio"] label { font-size: 1rem; }
+    .simple-card { border: 1px solid rgba(148,163,184,.28); border-radius: 1rem; padding: 1rem; margin: .7rem 0; background: rgba(30,41,59,.35); }
     .kpi-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
@@ -616,10 +620,11 @@ with st.sidebar:
         _clear_user_session()
         st.rerun()
     st.divider()
-    st.title("⚙️ Screener & Profile")
+    st.title("⚙️ Settings")
+    st.caption("Most people only need the money and risk settings below.")
 
     universe_choice = st.selectbox(
-        "NSE Universe",
+        "Which stocks should I scan?",
         ["Nifty 50", "Nifty 100", "Nifty 500", "All NSE Equity", "Tracked & Custom Only"],
         index=0,
         help=(
@@ -628,13 +633,13 @@ with st.sidebar:
         ),
     )
     custom_tickers = st.text_input(
-        "Extra NSE Symbols (optional)",
+        "Add specific stocks (optional)",
         placeholder="e.g. HAL, BEL, SUZLON, IREDA",
     )
 
     col_btn1, col_btn2 = st.columns(2)
     with col_btn1:
-        scan_clicked = st.button("🔄 Scan Now", type="primary", width="stretch")
+        scan_clicked = st.button("🔄 Refresh stocks", type="primary", width="stretch")
     with col_btn2:
         auto_refresh = st.checkbox("Auto-refresh", value=False, help="Re-check market data when older than 15 min on interaction")
 
@@ -647,32 +652,32 @@ with st.sidebar:
             )
 
     st.divider()
-    st.subheader("🎯 Your Trading Interest")
+    st.subheader("Your money and risk")
     risk_tolerance = st.select_slider(
-        "Risk Tolerance",
+        "How much risk feels comfortable?",
         options=["Conservative", "Moderate", "Aggressive"],
         value=saved_profile.risk_tolerance,
     )
     holding_horizon = st.selectbox(
-        "Preferred Holding Period",
+        "How long do you usually hold?",
         ["3-7 Days", "1-3 Weeks", "3-8 Weeks"],
         index=["3-7 Days", "1-3 Weeks", "3-8 Weeks"].index(saved_profile.holding_horizon),
     )
     style_preference = st.selectbox(
-        "Trade Style Preference",
+        "What style suits you?",
         ["High Win-Rate", "Balanced", "Big Winners (Higher R:R)"],
         index=["High Win-Rate", "Balanced", "Big Winners (Higher R:R)"].index(saved_profile.style_preference),
     )
     capital_inr = st.number_input(
-        "Swing Capital (₹)",
+        "Money available for swing trades (₹)",
         min_value=100.0,
         step=1000.0,
         value=max(100.0, float(saved_profile.capital_inr)),
     )
-    risk_per_trade_pct = st.slider("Risk per Trade (%)", min_value=0.5, max_value=5.0, step=0.25, value=float(saved_profile.risk_per_trade_pct))
-    max_atr_pct = st.slider("Max Daily Volatility (ATR %)", min_value=1.5, max_value=8.0, step=0.5, value=float(saved_profile.max_atr_pct))
+    risk_per_trade_pct = st.slider("Maximum risk on one trade (%)", min_value=0.5, max_value=5.0, step=0.25, value=float(saved_profile.risk_per_trade_pct))
+    max_atr_pct = st.slider("Avoid very jumpy stocks above (%)", min_value=1.5, max_value=8.0, step=0.5, value=float(saved_profile.max_atr_pct))
     max_position_pct = st.slider(
-        "Max Allocation per Stock (%)",
+        "Maximum money in one stock (%)",
         min_value=5.0,
         max_value=100.0,
         step=5.0,
@@ -682,7 +687,7 @@ with st.sidebar:
 
     all_known_sectors = sorted({s.sector for s in get_universe("Nifty 100") if s.sector})
     valid_defaults = [sec for sec in saved_profile.preferred_sectors if sec in all_known_sectors]
-    preferred_sectors = st.multiselect("Focus Sectors (optional)", options=all_known_sectors, default=valid_defaults)
+    preferred_sectors = st.multiselect("Favourite sectors (optional)", options=all_known_sectors, default=valid_defaults)
 
     current_profile = UserProfile(
         risk_tolerance=risk_tolerance,
@@ -694,7 +699,7 @@ with st.sidebar:
         max_position_pct=max_position_pct,
         preferred_sectors=preferred_sectors,
     )
-    if st.button("💾 Save My Profile", width="stretch"):
+    if st.button("💾 Save settings", width="stretch"):
         save_profile(current_profile, user_id=CURRENT_USER_ID)
         st.success("Profile saved!")
 
@@ -730,31 +735,63 @@ attach_earnings_warnings(stocks, max_checks=8)
 refresh_copy_cards(stocks, current_profile.capital_inr)
 stocks_by_symbol: Dict[str, ScreenedStock] = {s.symbol: s for s in stocks}
 
-# --- MAIN HEADER & MARKET REGIME ---
-st.title("📈 NSE Swing Screener")
-
-if regime:
-    ret_tone = "pos" if regime.nifty_ret_20d >= 0 else "neg"
-    _render_kpi_grid(
-        [
-            ("Nifty 50", f"{regime.nifty_close:,.2f}", f"{regime.nifty_ret_20d:+.2f}% (20D)", ret_tone),
-            ("Nifty RSI (14)", f"{regime.nifty_rsi14:.1f}", "Momentum", ""),
-            ("India VIX", f"{regime.india_vix:.2f}" if regime.india_vix is not None else "N/A", "Volatility", ""),
-            ("Market Regime", regime.regime_label, "Trend Bias", "pos" if "Bullish" in regime.regime_label else ""),
-            ("Best Style For You", recommendation.recommended_strategy, f"{recommendation.confidence_pct:.0f}% match", "pos"),
-        ]
-    )
-    st.info(f"**Market Pulse:** {regime.regime_advice}")
-st.caption("💡 Open the **☰ sidebar** (top-left) to switch NSE index (Nifty 50/100/500), refresh live prices, or edit your capital & risk profile.")
-
-tab1, tab2, tab3, tab4 = st.tabs(
-    [
-        "🧭 Advisor",
-        "🔍 Screener",
-        "📊 Chart & Plan",
-        "💼 Tracker & Groww",
-    ]
+# --- SIMPLE MAIN NAVIGATION ---
+st.title("📈 Swing Helper")
+st.caption("Simple stock decisions: what looks good, what to avoid, and how much risk to take.")
+if "page" not in st.session_state:
+    st.session_state["page"] = "🏠 Today"
+page = st.radio(
+    "Menu",
+    ["🏠 Today", "🔎 Find Stocks", "📊 Check a Stock", "💼 My Trades", "⚙️ More"],
+    horizontal=True,
+    label_visibility="collapsed",
+    key="page",
 )
+st.divider()
+
+if page == "🏠 Today":
+    st.subheader("What should I do today?")
+    if regime:
+        market_icon = "🟢" if "Bullish" in regime.regime_label else "🟡" if "Neutral" in regime.regime_label else "🔴"
+        st.info(f"{market_icon} **Market: {regime.regime_label}** — {regime.regime_advice}")
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Nifty 50", f"{regime.nifty_close:,.0f}", f"{regime.nifty_ret_20d:+.1f}% in 20 days")
+        c2.metric("Market fear (VIX)", f"{regime.india_vix:.1f}" if regime.india_vix is not None else "N/A")
+        c3.metric("Suggested style", recommendation.recommended_strategy)
+    search_col, button_col = st.columns([3, 1])
+    with search_col:
+        quick_symbol = st.text_input("Check any stock", placeholder="Type symbol, e.g. RELIANCE, TCS, HAL", key="quick_symbol")
+    with button_col:
+        st.write("")
+        if st.button("Check →", type="primary", width="stretch", disabled=not quick_symbol.strip()):
+            st.session_state["check_symbol"] = strip_exchange_suffix(quick_symbol)
+            st.session_state["page"] = "📊 Check a Stock"
+            st.rerun()
+    st.subheader("Top 3 ideas for you")
+    st.caption("These are starting points, not orders. Open a stock to see the full decision and risks.")
+    today_pool = [s for s in stocks if s.affordable] or stocks
+    today_top = select_diversified_top(today_pool, limit=3, max_per_sector=2) if today_pool else []
+    if not today_top:
+        st.warning("No stocks loaded yet. Open Settings (top-left ☰) and tap Refresh stocks.")
+    for stock in today_top:
+        action_plain = {
+            "ENTER NOW": "🟢 Looks ready",
+            "BUY ON DIP": "🟡 Wait for a dip",
+            "WAIT FOR BREAKOUT": "🟡 Wait for breakout",
+        }.get(stock.action_signal, "⚪ Watch only")
+        st.markdown(
+            f"<div class='simple-card'><h3>{stock.symbol} — {action_plain}</h3>"
+            f"<b>Buy area:</b> ₹{stock.entry_zone_low:,.0f}–₹{stock.entry_zone_high:,.0f} &nbsp; "
+            f"<b>Stop loss:</b> ₹{stock.stop_loss:,.0f} &nbsp; <b>Target:</b> ₹{stock.target_1:,.0f}<br>"
+            f"<b>Suggested quantity:</b> {stock.suggested_qty} shares &nbsp; <b>Maximum planned loss:</b> ₹{stock.max_risk_inr:,.0f}<br>"
+            f"<b>Why:</b> {' • '.join(stock.reasons[:2])}</div>",
+            unsafe_allow_html=True,
+        )
+        if st.button(f"Check {stock.symbol} in detail", key=f"today_check_{stock.symbol}", width="stretch"):
+            st.session_state["check_symbol"] = stock.symbol
+            st.session_state["page"] = "📊 Check a Stock"
+            st.rerun()
+    st.caption("Settings are in the top-left ☰ menu. You normally do not need to change them every day.")
 
 
 def _fmt_metric(value, suffix="", decimals=1):
@@ -763,28 +800,16 @@ def _fmt_metric(value, suffix="", decimals=1):
 
 def _render_decision_card(stock: ScreenedStock, regime_label: str = "") -> None:
     """Render the Phase 1 fundamental + technical decision card on demand."""
-    st.markdown("### 🧭 Decision Card")
-    st.caption(
-        "Fundamentals are fetched only for the selected stock and cached for 7 days, "
-        "so broad scans stay fast. Missing data lowers confidence instead of being guessed."
-    )
+    st.markdown("### Simple decision")
     cache = st.session_state.setdefault("decision_fundamentals", {})
-    load_col, refresh_col = st.columns(2)
-    with load_col:
-        load = st.button("Load Decision Card", key=f"decision_load_{stock.symbol}", width="stretch")
-    with refresh_col:
-        refresh = st.button("Refresh Fundamentals", key=f"decision_refresh_{stock.symbol}", width="stretch")
-    if load or refresh:
-        with st.spinner(f"Checking fundamentals for {stock.symbol}..."):
+    if stock.symbol not in cache:
+        with st.spinner(f"Checking {stock.symbol}: company quality, growth, debt, price, and risks..."):
             try:
-                cache[stock.symbol] = fetch_fundamentals(stock.symbol, force_refresh=refresh)
+                cache[stock.symbol] = fetch_fundamentals(stock.symbol)
             except Exception as exc:
-                st.error(f"Could not fetch fundamentals for {stock.symbol}: {exc}")
+                st.error(f"Could not check company fundamentals for {stock.symbol}: {exc}")
                 return
-    fundamental = cache.get(stock.symbol)
-    if fundamental is None:
-        st.info("Tap **Load Decision Card** to check quality, growth, safety, valuation, red flags, and vetoes.")
-        return
+    fundamental = cache[stock.symbol]
 
     technical_score = stock.overall_rank_score or stock.best_setup_score
     card = build_decision_card(
@@ -801,52 +826,76 @@ def _render_decision_card(stock: ScreenedStock, regime_label: str = "") -> None:
         "WAIT": "🟠",
         "AVOID": "🔴",
     }.get(card.action, "⚪")
-    st.markdown(f"#### {action_icon} {card.action} — Decision Score {card.decision_score}/100")
-    _render_kpi_grid([
-        ("Technical", f"{card.technical_score}/100", stock.best_setup, ""),
-        ("Fundamental", f"{card.fundamental_score}/100", f"Confidence {card.confidence_pct}%", ""),
-        ("Quality", f"{fundamental.quality_score}/100", "ROE/ROCE/margins/cash", ""),
-        ("Growth", f"{fundamental.growth_score}/100", "Revenue & profit", ""),
-        ("Safety", f"{fundamental.safety_score}/100" if fundamental.safety_score else "N/A", "Debt & coverage" if fundamental.safety_score else "Financial-sector model pending", ""),
-        ("Valuation", f"{fundamental.valuation_score}/100", "PE/PEG/EV-EBITDA/PB", ""),
-        ("Liquidity", f"{card.liquidity_score}/100", f"₹{stock.turnover_cr:.2f} Cr/day", ""),
-    ])
+    plain_action = {
+        "BUY CANDIDATE": "Good to consider",
+        "WATCH": "Watch for now",
+        "WAIT": "Wait",
+        "AVOID": "Avoid for now",
+    }.get(card.action, card.action)
+    st.markdown(f"## {action_icon} {plain_action}")
+    st.caption(f"Overall score {card.decision_score}/100 • Data confidence {card.confidence_pct}% • This is decision support, not a guaranteed recommendation.")
+    score_rows = [
+        ("Price trend", card.technical_score),
+        ("Company strength", card.fundamental_score),
+        ("Company quality", fundamental.quality_score),
+        ("Growth", fundamental.growth_score),
+        ("Debt safety", fundamental.safety_score),
+        ("Price value", fundamental.valuation_score),
+        ("Easy to buy/sell", card.liquidity_score),
+    ]
+    for label, score in score_rows:
+        if label == "Debt safety" and not score:
+            st.write(f"**{label}:** Not scored for banks/financial companies yet")
+        else:
+            st.write(f"**{label}: {score:.0f}/100**")
+            st.progress(max(0.0, min(1.0, score / 100.0)))
+    st.markdown("#### If you decide to trade")
+    plan1, plan2, plan3, plan4 = st.columns(4)
+    plan1.metric("Buy area", f"₹{stock.entry_zone_low:,.0f}–₹{stock.entry_zone_high:,.0f}")
+    plan2.metric("Stop loss", f"₹{stock.stop_loss:,.0f}")
+    plan3.metric("First target", f"₹{stock.target_1:,.0f}")
+    plan4.metric("Quantity", f"{stock.suggested_qty} shares")
+    st.caption(f"Maximum planned loss: ₹{stock.max_risk_inr:,.0f}. Do not chase above the buy area.")
     if card.vetoes:
-        st.error("**Hard vetoes:** " + " • ".join(card.vetoes))
+        st.error("**Serious risks:** " + " • ".join(card.vetoes))
     if card.reasons:
-        st.markdown("**Why:**")
+        st.markdown("**Why this decision:**")
         for reason in card.reasons:
             st.markdown(f"- {reason}")
+    if st.button("Refresh company data", key=f"decision_refresh_{stock.symbol}"):
+        cache.pop(stock.symbol, None)
+        st.rerun()
 
-    rows = [
-        ("Market cap", _fmt_metric(fundamental.market_cap_cr, " Cr", 0)),
-        ("PE / Forward PE", f"{_fmt_metric(fundamental.pe)} / {_fmt_metric(fundamental.forward_pe)}"),
-        ("PEG", _fmt_metric(fundamental.peg, "", 2)),
-        ("Price/Book", _fmt_metric(fundamental.price_to_book, "", 2)),
-        ("EV/EBITDA", _fmt_metric(fundamental.ev_ebitda)),
-        ("ROE / ROCE", f"{_fmt_metric(fundamental.roe_pct, '%')} / {_fmt_metric(fundamental.roce_pct, '%')}"),
-        ("Operating / Net margin", f"{_fmt_metric(fundamental.operating_margin_pct, '%')} / {_fmt_metric(fundamental.net_margin_pct, '%')}"),
-        ("Revenue growth / CAGR", f"{_fmt_metric(fundamental.revenue_growth_pct, '%')} / {_fmt_metric(fundamental.revenue_cagr_pct, '%')}"),
-        ("Earnings growth / Profit CAGR", f"{_fmt_metric(fundamental.earnings_growth_pct, '%')} / {_fmt_metric(fundamental.profit_cagr_pct, '%')}"),
-        ("Debt/Equity", _fmt_metric(fundamental.debt_to_equity, "", 2)),
-        ("Current ratio", _fmt_metric(fundamental.current_ratio, "", 2)),
-        ("Interest coverage", _fmt_metric(fundamental.interest_coverage, "x", 2)),
-        ("Net debt/EBITDA", _fmt_metric(fundamental.net_debt_ebitda, "x", 2)),
-        ("OCF / Net income", _fmt_metric(fundamental.ocf_to_net_income, "x", 2)),
-        ("Free cash flow", _fmt_metric(fundamental.free_cash_flow_cr, " Cr", 0)),
-        ("Insider/promoter holding", _fmt_metric(fundamental.promoter_holding_pct, "%")),
-        ("Dividend yield", _fmt_metric(fundamental.dividend_yield_pct, "%", 2)),
-    ]
-    st.dataframe(pd.DataFrame(rows, columns=["Metric", "Value"]), width="stretch", hide_index=True)
-    st.caption(
-        f"Source: {fundamental.source} • Fetched: {fundamental.fetched_at or 'cached'} • "
-        "Decision support only; verify results, announcements, and corporate actions before trading."
-    )
+    with st.expander("See detailed company numbers"):
+        rows = [
+            ("Market cap", _fmt_metric(fundamental.market_cap_cr, " Cr", 0)),
+            ("PE / Forward PE", f"{_fmt_metric(fundamental.pe)} / {_fmt_metric(fundamental.forward_pe)}"),
+            ("PEG", _fmt_metric(fundamental.peg, "", 2)),
+            ("Price/Book", _fmt_metric(fundamental.price_to_book, "", 2)),
+            ("EV/EBITDA", _fmt_metric(fundamental.ev_ebitda)),
+            ("ROE / ROCE", f"{_fmt_metric(fundamental.roe_pct, '%')} / {_fmt_metric(fundamental.roce_pct, '%')}"),
+            ("Operating / Net margin", f"{_fmt_metric(fundamental.operating_margin_pct, '%')} / {_fmt_metric(fundamental.net_margin_pct, '%')}"),
+            ("Revenue growth / CAGR", f"{_fmt_metric(fundamental.revenue_growth_pct, '%')} / {_fmt_metric(fundamental.revenue_cagr_pct, '%')}"),
+            ("Earnings growth / Profit CAGR", f"{_fmt_metric(fundamental.earnings_growth_pct, '%')} / {_fmt_metric(fundamental.profit_cagr_pct, '%')}"),
+            ("Debt/Equity", _fmt_metric(fundamental.debt_to_equity, "", 2)),
+            ("Current ratio", _fmt_metric(fundamental.current_ratio, "", 2)),
+            ("Interest coverage", _fmt_metric(fundamental.interest_coverage, "x", 2)),
+            ("Net debt/EBITDA", _fmt_metric(fundamental.net_debt_ebitda, "x", 2)),
+            ("OCF / Net income", _fmt_metric(fundamental.ocf_to_net_income, "x", 2)),
+            ("Free cash flow", _fmt_metric(fundamental.free_cash_flow_cr, " Cr", 0)),
+            ("Insider/promoter holding", _fmt_metric(fundamental.promoter_holding_pct, "%")),
+            ("Dividend yield", _fmt_metric(fundamental.dividend_yield_pct, "%", 2)),
+        ]
+        st.dataframe(pd.DataFrame(rows, columns=["Metric", "Value"]), width="stretch", hide_index=True)
+        st.caption(
+            f"Source: {fundamental.source} • Fetched: {fundamental.fetched_at or 'cached'} • "
+            "Decision support only; verify results, announcements, and corporate actions before trading."
+        )
 
 # =====================================================================
 # TAB 1: PERSONAL FIT & STRATEGY ADVISOR
 # =====================================================================
-with tab1:
+if page == "⚙️ More":
     left_col, right_col = st.columns([1.2, 1.0])
     with left_col:
         st.subheader(f"Recommended Strategy: {recommendation.recommended_strategy}")
@@ -882,7 +931,7 @@ with tab1:
         st.plotly_chart(fig_aff, width="stretch", config={"displayModeBar": False, "scrollZoom": False})
 
     st.divider()
-    st.subheader("🏆 Top Ranked Swing Trade Plans (Ready to Copy & Execute)")
+    st.subheader("More ideas and advanced analysis")
     st.caption(
         "Every metric, entry trigger, GTT stop-loss, partial/final exit target, and position size is calculated automatically. "
         "Use the copy button on any trade sheet below to copy straight into Groww or your notes."
@@ -954,8 +1003,9 @@ with tab1:
 # =====================================================================
 # TAB 2: SWING SCREENER
 # =====================================================================
-with tab2:
-    st.subheader("Full NSE Swing Screener")
+elif page == "🔎 Find Stocks":
+    st.subheader("Find stocks")
+    st.caption("Start with the short list. Open Advanced filters only if you want to narrow it further.")
     f1, f2, f3 = st.columns(3)
     with f1:
         setup_filter = st.selectbox("Strategy Filter", ["All", "Trend Pullback", "Momentum Breakout", "Mean Reversion"])
@@ -1073,14 +1123,19 @@ with tab2:
 # =====================================================================
 # TAB 3: CHART & TRADE PLAN
 # =====================================================================
-with tab3:
-    st.subheader("Interactive Stock Deep Dive & Position Sizer")
+elif page == "📊 Check a Stock":
+    st.subheader("Check a stock")
+    st.caption("First see the simple decision. Chart and detailed numbers are below it.")
     col_sel, col_custom = st.columns([2, 1])
     scanned_symbols = [s.symbol for s in sorted(stocks, key=lambda x: x.personal_fit_score, reverse=True)]
     with col_sel:
-        selected_sym = st.selectbox("Choose Scanned Stock", options=scanned_symbols or ["RELIANCE"])
+        default_symbol = st.session_state.get("check_symbol", "")
+        options = scanned_symbols or ["RELIANCE"]
+        if default_symbol and default_symbol not in options:
+            options = [default_symbol] + options
+        selected_sym = st.selectbox("Choose a stock", options=options, index=options.index(default_symbol) if default_symbol in options else 0)
     with col_custom:
-        on_fly_sym = st.text_input("Or inspect any NSE symbol", placeholder="e.g. ZOMATO, SUZLON")
+        on_fly_sym = st.text_input("Or type another NSE symbol", placeholder="e.g. ZOMATO, SUZLON")
 
     active_sym = strip_exchange_suffix(on_fly_sym) if on_fly_sym.strip() else selected_sym
     active_stock = stocks_by_symbol.get(active_sym)
@@ -1103,11 +1158,11 @@ with tab3:
         _render_kpi_grid(
             [
                 ("Close", f"₹{active_stock.close:,.2f}", f"{active_stock.change_1d_pct:+.2f}% today", chg_tone),
-                ("Personal Fit", f"{active_stock.personal_fit_score}/100", f"Rank #{active_stock.rank}", ""),
-                ("Best Setup", active_stock.best_setup, f"Score {active_stock.best_setup_score}", ""),
-                ("RSI (14)", f"{active_stock.rsi_14}", f"Weekly: {active_stock.weekly_trend}", ""),
-                ("ATR %", f"{active_stock.atr_pct}%", "Daily Volatility", ""),
-                ("60D RS vs Nifty", f"{active_stock.rs_60d_pct:+.1f}%", "Relative Strength", rs_tone),
+                ("Suitability for you", f"{active_stock.personal_fit_score}/100", f"Rank #{active_stock.rank}", ""),
+                ("Current pattern", active_stock.best_setup, f"Score {active_stock.best_setup_score}", ""),
+                ("Weekly trend", active_stock.weekly_trend, f"RSI {active_stock.rsi_14}", ""),
+                ("Daily movement", f"{active_stock.atr_pct}%", "Typical volatility", ""),
+                ("Strength vs Nifty", f"{active_stock.rs_60d_pct:+.1f}%", "Last 60 days", rs_tone),
             ]
         )
 
@@ -1136,7 +1191,7 @@ with tab3:
                 summarize_r_trades(strat, backtest_stock(active_df, strat))
                 for strat in ("Trend Pullback", "Momentum Breakout", "Mean Reversion")
             ]
-            st.markdown(f"**1-Year Historical Backtest on {active_sym}:**")
+            st.markdown(f"**How this stock behaved in past tests:**")
             st.dataframe(
                 pd.DataFrame(
                     [
@@ -1155,7 +1210,7 @@ with tab3:
             )
 
         with p_col2:
-            st.markdown("**ATR Position Size Calculator**")
+            st.markdown("**Adjust quantity**")
             calc_entry = st.number_input("Entry Price (₹)", value=max(0.1, float(active_stock.entry_price)), min_value=0.1, step=1.0)
             calc_sl = st.number_input("Stop Loss (₹)", value=max(0.1, float(active_stock.stop_loss)), min_value=0.1, step=1.0)
             calc_target = st.number_input("Target Price (₹)", value=max(0.1, float(active_stock.target_1)), min_value=0.1, step=1.0)
@@ -1227,8 +1282,9 @@ with tab3:
 # =====================================================================
 # TAB 4: MY TRACKER & GROWW SYNC
 # =====================================================================
-with tab4:
-    st.subheader("💼 My Tracked Stocks, Paper Trades & Performance Journal")
+elif page == "💼 My Trades":
+    st.subheader("My trades")
+    st.caption("Your watchlist, paper trades, live trades, and results in one place.")
 
     # Add/Update Stock Form
     with st.expander("➕ Add or Update a Tracked / Paper Trade Manually", expanded=False):

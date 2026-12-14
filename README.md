@@ -1,6 +1,6 @@
 # NSE Swing Trading Screener & Groww Portfolio Tracker
 
-An interactive Python + Streamlit swing trading screener built specifically for **Indian NSE stocks (Nifty 50, Nifty 100, Nifty 500, all regular EQ-series mainboard equity, and custom symbols)** powered by Yahoo Finance (`yfinance`), with a **Personal Interest & Style Inspector**, **SQLite Watchlist/Trade Journal**, and **Groww Account Sync**.
+A simple Python + Streamlit swing-trading decision helper for common users: Today, Find Stocks, Check a Stock, My Trades, and More. It is also a screener built specifically for **Indian NSE stocks (Nifty 50, Nifty 100, Nifty 500, all regular EQ-series mainboard equity, and custom symbols)** powered by Yahoo Finance (`yfinance`), with a **Personal Interest & Style Inspector**, **SQLite Watchlist/Trade Journal**, and **Groww Account Sync**.
 
 ## Features
 

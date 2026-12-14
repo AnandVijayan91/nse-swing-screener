@@ -22,6 +22,8 @@ from src.nse_universe import to_yf_ticker
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CACHE_FILE = DATA_DIR / "fundamentals_cache.json"
 CACHE_TTL_SECONDS = 7 * 24 * 3600
+# Bump when parsing/scoring changes so stale cached snapshots are refetched.
+CACHE_VERSION = 2
 
 
 @dataclass
@@ -120,13 +122,16 @@ def _series_values(frame: Any, names: List[str]) -> List[float]:
 
 
 def _cagr(values: List[float]) -> Optional[float]:
-    """CAGR from newest-first annual values, using up to three intervals."""
-    clean = [v for v in values if v > 0]
-    if len(clean) < 2:
+    """CAGR from newest-first annual values, using up to three intervals.
+
+    Positions matter: a negative or missing middle year must not compress
+    the period count, so only the endpoints are required to be positive.
+    """
+    if len(values) < 2:
         return None
-    periods = min(3, len(clean) - 1)
-    newest, oldest = clean[0], clean[periods]
-    if oldest <= 0:
+    periods = min(3, len(values) - 1)
+    newest, oldest = values[0], values[periods]
+    if newest <= 0 or oldest <= 0:
         return None
     return ((newest / oldest) ** (1.0 / periods) - 1.0) * 100.0
 
@@ -248,7 +253,7 @@ def fetch_fundamentals(symbol: str, force_refresh: bool = False) -> FundamentalS
     clean = symbol.strip().upper().replace(".NS", "")
     cache = _load_cache()
     entry = cache.get(clean)
-    if not force_refresh and entry and time.time() - entry.get("cached_at", 0) < CACHE_TTL_SECONDS:
+    if not force_refresh and entry and entry.get("version") == CACHE_VERSION and time.time() - entry.get("cached_at", 0) < CACHE_TTL_SECONDS:
         return FundamentalSnapshot(**entry["snapshot"])
 
     ticker = yf.Ticker(to_yf_ticker(clean))
@@ -265,9 +270,12 @@ def fetch_fundamentals(symbol: str, force_refresh: bool = False) -> FundamentalS
     total_assets = _series_values(balance, ["Total Assets"])
     current_liabilities = _series_values(balance, ["Current Liabilities", "Total Current Liabilities"])
 
+    # Yahoo reports debtToEquity as a percentage (e.g. HUL 3.405 = 0.034x,
+    # Reliance 44.325 = 0.44x), so always scale it down. A threshold-based
+    # conversion wrongly vetoed near debt-free companies as highly levered.
     debt_to_equity = _num(info.get("debtToEquity"))
-    if debt_to_equity is not None and debt_to_equity > 5:
-        debt_to_equity /= 100.0  # Yahoo commonly reports this as a percentage.
+    if debt_to_equity is not None:
+        debt_to_equity /= 100.0
 
     roce = None
     if ebit and total_assets and current_liabilities:
@@ -298,7 +306,9 @@ def fetch_fundamentals(symbol: str, force_refresh: bool = False) -> FundamentalS
         peg=_num(info.get("pegRatio")),
         price_to_book=_num(info.get("priceToBook")),
         ev_ebitda=_num(info.get("enterpriseToEbitda")),
-        dividend_yield_pct=((_num(info.get("dividendYield")) or 0) if abs(_num(info.get("dividendYield")) or 0) > 1 else _pct(info.get("dividendYield"))),
+        # Yahoo reports dividendYield already in percent (e.g. TCS 1.81,
+        # Nestle India 0.93); do not multiply sub-1% yields by 100.
+        dividend_yield_pct=_num(info.get("dividendYield")),
         roe_pct=_pct(info.get("returnOnEquity")),
         roce_pct=roce,
         operating_margin_pct=_pct(info.get("operatingMargins")),
@@ -317,7 +327,7 @@ def fetch_fundamentals(symbol: str, force_refresh: bool = False) -> FundamentalS
         fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
     )
     score_fundamentals(snapshot)
-    cache[clean] = {"cached_at": time.time(), "snapshot": asdict(snapshot)}
+    cache[clean] = {"cached_at": time.time(), "version": CACHE_VERSION, "snapshot": asdict(snapshot)}
     _save_cache(cache)
     return snapshot
 
