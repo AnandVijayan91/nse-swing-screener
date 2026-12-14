@@ -62,6 +62,20 @@ from src.tracker_db import (
 )
 
 load_dotenv()
+try:
+    for _secret_key in (
+        "ADMIN_USERNAME",
+        "ADMIN_RESET_TOKEN",
+        "SMTP_HOST",
+        "SMTP_PORT",
+        "SMTP_USER",
+        "SMTP_PASS",
+        "APP_BASE_URL",
+    ):
+        if _secret_key in st.secrets:
+            os.environ.setdefault(_secret_key, str(st.secrets[_secret_key]))
+except Exception:
+    pass
 init_db()
 
 st.set_page_config(
