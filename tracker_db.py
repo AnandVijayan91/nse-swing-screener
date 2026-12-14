@@ -673,6 +673,42 @@ def server_admin_reset_password(target_username: str, new_password: str) -> Tupl
     return True, f"Password reset for {clean_user}. Existing sessions were revoked."
 
 
+def reset_admin_password_with_bootstrap_token(
+    username: str, bootstrap_token: str, new_password: str
+) -> Tuple[bool, str]:
+    """Reset ADMIN_USERNAME using ADMIN_RESET_TOKEN from deployment secrets.
+
+    This is for a locked-out admin on hosts without shell access. The token
+    should be long/random and removed or rotated immediately after use.
+    """
+    init_db()
+    if len(new_password) < 6:
+        return False, "Password must be at least 6 characters."
+    admin_username = os.getenv("ADMIN_USERNAME", "").strip().lower()
+    expected_token = os.getenv("ADMIN_RESET_TOKEN", "").strip()
+    clean_user = (username or "").strip().lower()
+    supplied_token = (bootstrap_token or "").strip()
+    if (
+        not admin_username
+        or len(expected_token) < 16
+        or clean_user != admin_username
+        or not hmac.compare_digest(supplied_token, expected_token)
+    ):
+        return False, "Admin reset token is invalid or not configured."
+    with _get_conn() as conn:
+        target = conn.execute(
+            "SELECT id FROM users WHERE username = ? AND is_guest = 0",
+            (clean_user,),
+        ).fetchone()
+        if not target:
+            return False, "Admin user not found."
+        conn.execute("UPDATE users SET is_admin = 1 WHERE id = ?", (int(target["id"]),))
+        _set_password_and_revoke(conn, int(target["id"]), new_password)
+    return True, (
+        "Admin password reset successfully. Remove or rotate ADMIN_RESET_TOKEN now."
+    )
+
+
 def load_profile(user_id: int = 1) -> UserProfile:
     init_db()
     with _get_conn() as conn:

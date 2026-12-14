@@ -52,6 +52,7 @@ from src.tracker_db import (
     list_users_for_admin,
     load_profile,
     register_user,
+    reset_admin_password_with_bootstrap_token,
     reset_password_with_recovery_code,
     reset_password_with_token,
     revoke_session_token,
@@ -311,6 +312,32 @@ def _render_auth_gate() -> Dict[str, Any]:
                 "No recovery code? Ask the app admin to reset your password. "
                 "If you added a recovery email, you can also request an email token below."
             )
+            with st.expander("Admin locked out? Use deployment reset token"):
+                with st.form("admin_bootstrap_reset_form"):
+                    bootstrap_username = st.text_input(
+                        "Admin Username", key="bootstrap_username"
+                    )
+                    bootstrap_token = st.text_input(
+                        "ADMIN_RESET_TOKEN", type="password"
+                    )
+                    bootstrap_pw = st.text_input(
+                        "New Admin Password (min 6 chars)",
+                        type="password",
+                        key="bootstrap_pw",
+                    )
+                    bootstrap_pw2 = st.text_input(
+                        "Confirm New Admin Password",
+                        type="password",
+                        key="bootstrap_pw2",
+                    )
+                    if st.form_submit_button("Reset Admin Password", width="stretch"):
+                        if bootstrap_pw != bootstrap_pw2:
+                            st.error("Passwords do not match.")
+                        else:
+                            ok, msg = reset_admin_password_with_bootstrap_token(
+                                bootstrap_username, bootstrap_token, bootstrap_pw
+                            )
+                            st.success(msg) if ok else st.error(msg)
             with st.form("forgot_password_request_form"):
                 reset_identifier = st.text_input("Username or Recovery Email")
                 if st.form_submit_button("Email Reset Token", width="stretch"):

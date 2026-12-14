@@ -40,7 +40,7 @@ python cli.py --universe "Nifty 50" --top 15
 
 ## Optional: Groww API Setup
 
-Forgot password works without email using single-use recovery codes generated at signup or from Account Security in the sidebar. Set `ADMIN_USERNAME` in `.env` to your app username to enable the in-app admin password-reset panel; server admins can also run `python cli.py --admin-reset-password USERNAME`. Optional forgot-password emails use `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASS` in `.env`. Set `APP_BASE_URL` to the deployed app URL to include a reset link; otherwise the email contains a token to paste into the Forgot Password tab. New users add a recovery email at signup, and existing users can add one from the sidebar.
+Forgot password works without email using single-use recovery codes generated at signup or from Account Security in the sidebar. Set `ADMIN_USERNAME` in `.env` to your app username to enable the in-app admin password-reset panel; a locked-out admin on a host without shell access can temporarily set a long random `ADMIN_RESET_TOKEN` in deployment secrets and use Forgot Password → Admin locked out, then remove/rotate that token; server admins can also run `python cli.py --admin-reset-password USERNAME`. Optional forgot-password emails use `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASS` in `.env`. Set `APP_BASE_URL` to the deployed app URL to include a reset link; otherwise the email contains a token to paste into the Forgot Password tab. New users add a recovery email at signup, and existing users can add one from the sidebar.
 
 Copy `.env.example` to `.env` if you want your Groww credentials prefilled in the app:
 

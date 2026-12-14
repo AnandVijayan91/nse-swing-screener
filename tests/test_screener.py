@@ -33,6 +33,7 @@ from src.tracker_db import (
     list_tracked_stocks,
     load_profile,
     register_user,
+    reset_admin_password_with_bootstrap_token,
     reset_password_with_recovery_code,
     reset_password_with_token,
     save_profile,
@@ -345,6 +346,24 @@ RELIANCE,Duplicate Limited,EQ,29-NOV-1995,10,1,INE002A01018,10
                     )[0]
                 )
                 self.assertIsNotNone(authenticate_user("emailuser", "temporary123"))
+
+                os.environ["ADMIN_USERNAME"] = "adminuser"
+                os.environ["ADMIN_RESET_TOKEN"] = "test-bootstrap-token-123"
+                try:
+                    self.assertFalse(
+                        reset_admin_password_with_bootstrap_token(
+                            "adminuser", "wrong-token-value", "newadmin123"
+                        )[0]
+                    )
+                    self.assertTrue(
+                        reset_admin_password_with_bootstrap_token(
+                            "adminuser", "test-bootstrap-token-123", "newadmin123"
+                        )[0]
+                    )
+                finally:
+                    os.environ.pop("ADMIN_USERNAME", None)
+                    os.environ.pop("ADMIN_RESET_TOKEN", None)
+                self.assertIsNotNone(authenticate_user("adminuser", "newadmin123"))
 
                 upsert_tracked_stock("INFY", status="Open", trade_mode="Paper", user_id=u1["id"])
                 save_profile(UserProfile(capital_inr=50000.0), user_id=u1["id"])
