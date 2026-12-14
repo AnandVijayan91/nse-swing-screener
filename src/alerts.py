@@ -108,6 +108,39 @@ def send_email_alert(
     return True, f"Email digest sent to {to_email}."
 
 
+def send_password_reset_email(to_email: str, raw_token: str) -> Tuple[bool, str]:
+    """Send a password-reset token using SMTP_* environment settings."""
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    smtp_port = int(os.getenv("SMTP_PORT", "587") or 587)
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASS", "").strip()
+    if not (smtp_host and smtp_user and smtp_pass and to_email):
+        return False, "Password-reset email is not configured."
+    base_url = os.getenv("APP_BASE_URL", "").strip().rstrip("/")
+    if base_url:
+        reset_instruction = f"Open this link and use the Forgot Password tab:\n{base_url}/?reset_token={raw_token}"
+    else:
+        reset_instruction = (
+            "Open the app, choose Forgot Password, and enter this reset token:\n"
+            f"{raw_token}"
+        )
+    message = (
+        "A password reset was requested for your NSE Swing Screener account.\n\n"
+        f"{reset_instruction}\n\n"
+        "The token expires in 30 minutes and can be used once. "
+        "If you did not request this, ignore this email."
+    )
+    return send_email_alert(
+        "Reset your NSE Swing Screener password",
+        message,
+        smtp_host,
+        smtp_port,
+        smtp_user,
+        smtp_pass,
+        to_email,
+    )
+
+
 def send_windows_toast(title: str, body: str) -> Tuple[bool, str]:
     """Show a lightweight Windows notification balloon/toast without extra packages."""
     if os.name != "nt":

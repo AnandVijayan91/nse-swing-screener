@@ -15,19 +15,22 @@ from src.backtester import backtest_stock, summarize_r_trades
 from src.charges import calculate_groww_delivery_charges
 from src.groww_client import GrowwAuthError, GrowwClient, generate_access_token
 from src.indicators import compute_indicators
-from src.nse_universe import StockMeta, get_universe, to_yf_ticker
+from src.nse_universe import StockMeta, get_universe, parse_equity_list_csv, parse_fyers_nse_cm_csv, to_yf_ticker
 from src.profiler import UserProfile, apply_personal_fit_scores, calculate_position_size, inspect_personal_interest, select_diversified_top
 from src.screener import MarketRegime, evaluate_stock
 from src.tracker_db import (
     authenticate_user,
     close_tracked_stock,
     create_guest_user,
+    create_password_reset_token,
+    create_session_token,
     delete_tracked_stock,
     get_performance_stats,
     init_db,
     list_tracked_stocks,
     load_profile,
     register_user,
+    reset_password_with_token,
     save_profile,
     upsert_tracked_stock,
 )
@@ -50,6 +53,26 @@ def _make_ohlcv(prices: np.ndarray, volumes: np.ndarray | None = None) -> pd.Dat
 
 
 class TestScreenerSuite(unittest.TestCase):
+    def test_all_nse_equity_parser(self) -> None:
+        text = """SYMBOL,NAME OF COMPANY,SERIES,DATE OF LISTING,PAID UP VALUE,MARKET LOT,ISIN NUMBER,FACE VALUE
+RELIANCE,Reliance Industries Limited,EQ,29-NOV-1995,10,1,INE002A01018,10
+M&M,Mahindra & Mahindra Limited,EQ,03-JAN-1996,5,1,INE101A01026,5
+TRADE2TRADE,Example Limited,BE,01-JAN-2020,10,1,INE000A01001,10
+EXAMPLEETF,Example ETF,EQ,01-JAN-2020,10,1,INF000A01001,10
+RELIANCE,Duplicate Limited,EQ,29-NOV-1995,10,1,INE002A01018,10
+"""
+        rows = parse_equity_list_csv(text)
+        self.assertEqual([r["symbol"] for r in rows], ["RELIANCE", "M&M"])
+        fyers = (
+            "1,RELIANCE INDUSTRIES LTD,0,1,0.05,INE002A01018,0915-1530,2026-12-11,,"
+            "NSE:RELIANCE-EQ,10,10,1,RELIANCE,1,-1,XX,1,None,1,2\n"
+            "2,EXAMPLE ETF,0,1,0.01,INF000A01001,0915-1530,2026-12-11,,"
+            "NSE:EXAMPLEETF-EQ,10,10,2,EXAMPLEETF,2,-1,XX,2,None,1,2\n"
+        )
+        self.assertEqual(
+            [r["symbol"] for r in parse_fyers_nse_cm_csv(fyers)], ["RELIANCE"]
+        )
+
     def test_universe_fallback_and_normalization(self) -> None:
         self.assertEqual(to_yf_ticker("reliance"), "RELIANCE.NS")
         self.assertEqual(to_yf_ticker("TCS.NS"), "TCS.NS")
@@ -264,6 +287,22 @@ class TestScreenerSuite(unittest.TestCase):
                 self.assertFalse(dup_ok)
                 self.assertIsNotNone(authenticate_user("tester1", "secret123"))
                 self.assertIsNone(authenticate_user("tester1", "wrongpass"))
+
+                ok_email, _, email_user = register_user(
+                    "emailuser", "oldsecret", "Email User", "person@example.com"
+                )
+                self.assertTrue(ok_email)
+                old_session = create_session_token(email_user["id"])
+                reset = create_password_reset_token("person@example.com")
+                self.assertIsNotNone(reset)
+                self.assertEqual(reset[0], "person@example.com")
+                reset_ok, _ = reset_password_with_token(reset[1], "newsecret")
+                self.assertTrue(reset_ok)
+                self.assertIsNone(authenticate_user("emailuser", "oldsecret"))
+                self.assertIsNotNone(authenticate_user("emailuser", "newsecret"))
+                self.assertFalse(reset_password_with_token(reset[1], "anotherpass")[0])
+                from src.tracker_db import get_user_by_session_token
+                self.assertIsNone(get_user_by_session_token(old_session))
 
                 upsert_tracked_stock("INFY", status="Open", trade_mode="Paper", user_id=u1["id"])
                 save_profile(UserProfile(capital_inr=50000.0), user_id=u1["id"])

@@ -1,4 +1,4 @@
-"""NSE stock universe fetcher and cache (Nifty 50, Nifty 100, Nifty 500)."""
+"""NSE stock universe fetcher and cache (indices and all mainboard equity)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,11 @@ import requests
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 CACHE_FILE = DATA_DIR / "nse_universe_cache.json"
 CACHE_TTL_SECONDS = 7 * 24 * 3600  # Refresh index constituents weekly
+
+ALL_NSE_EQUITY = "All NSE Equity"
+NSE_EQUITY_LIST_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+# Public instrument-master fallback for hosts where NSE archives returns 403.
+FYERS_NSE_CM_URL = "https://public.fyers.in/sym_details/NSE_CM.csv"
 
 NSE_INDEX_URLS = {
     "Nifty 50": "https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv",
@@ -200,6 +205,88 @@ def _fetch_nse_csv(url: str, timeout: int = 10) -> List[Dict[str, str]]:
     return rows
 
 
+def parse_equity_list_csv(text: str) -> List[Dict[str, str]]:
+    """Parse NSE EQUITY_L.csv, retaining regular EQ-series mainboard shares."""
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        return []
+    fields = {str(name).strip().upper(): name for name in reader.fieldnames if name}
+    if "SYMBOL" not in fields or "SERIES" not in fields:
+        return []
+
+    rows: List[Dict[str, str]] = []
+    seen = set()
+    for raw in reader:
+        row = {str(k).strip().upper(): (v or "").strip() for k, v in raw.items() if k}
+        symbol = row.get("SYMBOL", "").upper()
+        series = row.get("SERIES", "").upper()
+        name = row.get("NAME OF COMPANY") or symbol
+        isin = row.get("ISIN NUMBER", "").upper()
+        # EQ is the regular rolling-settlement equity series. Exclude BE/BZ
+        # trade-to-trade securities and fund/ETF-like records if present.
+        if not symbol or symbol in seen or series != "EQ":
+            continue
+        if isin.startswith("INF") or " ETF" in f" {name.upper()}":
+            continue
+        seen.add(symbol)
+        rows.append({"symbol": symbol, "name": name, "sector": "Other"})
+    return rows
+
+
+def parse_fyers_nse_cm_csv(text: str) -> List[Dict[str, str]]:
+    """Parse Fyers' NSE capital-market master, retaining EQ shares only."""
+    rows: List[Dict[str, str]] = []
+    seen = set()
+    for cols in csv.reader(io.StringIO(text)):
+        if len(cols) <= 13:
+            continue
+        ticker = cols[9].strip().upper()
+        symbol = cols[13].strip().upper()
+        name = cols[1].strip() or symbol
+        isin = cols[5].strip().upper()
+        if not ticker.endswith("-EQ") or not symbol or symbol in seen:
+            continue
+        if isin.startswith("INF") or " ETF" in f" {name.upper()}":
+            continue
+        seen.add(symbol)
+        rows.append({"symbol": symbol, "name": name.title(), "sector": "Other"})
+    return rows
+
+
+def _fetch_all_nse_equity(timeout: int = 20) -> List[Dict[str, str]]:
+    """Fetch NSE's mainboard equity list using a browser-like session."""
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/csv,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.nseindia.com/market-data/securities-available-for-trading",
+    }
+    session = requests.Session()
+    try:
+        # NSE may set session cookies on the main site before serving archives.
+        session.get("https://www.nseindia.com", headers=headers, timeout=timeout)
+    except requests.RequestException:
+        pass
+    try:
+        resp = session.get(NSE_EQUITY_LIST_URL, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        rows = parse_equity_list_csv(resp.text)
+        if len(rows) >= 1000:
+            return rows
+    except Exception:
+        pass
+
+    resp = requests.get(FYERS_NSE_CM_URL, headers=headers, timeout=timeout)
+    resp.raise_for_status()
+    rows = parse_fyers_nse_cm_csv(resp.text)
+    if len(rows) < 1000:
+        raise ValueError(f"All NSE Equity sources returned only {len(rows)} EQ symbols")
+    return rows
+
+
 def _load_cache() -> Dict[str, dict]:
     if not CACHE_FILE.exists():
         return {}
@@ -215,7 +302,7 @@ def _save_cache(cache: Dict[str, dict]) -> None:
 
 
 def get_universe(universe_name: str = "Nifty 50", force_refresh: bool = False) -> List[StockMeta]:
-    """Return StockMeta entries for 'Nifty 50', 'Nifty 100', or 'Nifty 500'."""
+    """Return an index universe or all regular EQ-series NSE mainboard shares."""
     if universe_name == "Nifty 100":
         n50 = get_universe("Nifty 50", force_refresh=force_refresh)
         next50 = _get_single_index("Nifty Next 50", force_refresh=force_refresh)
@@ -227,7 +314,39 @@ def get_universe(universe_name: str = "Nifty 50", force_refresh: bool = False) -
                 combined.append(item)
         return combined
 
+    if universe_name == ALL_NSE_EQUITY:
+        return _get_all_nse_equity(force_refresh=force_refresh)
+
     return _get_single_index(universe_name, force_refresh=force_refresh)
+
+
+def _get_all_nse_equity(force_refresh: bool = False) -> List[StockMeta]:
+    cache = _load_cache()
+    entry = cache.get(ALL_NSE_EQUITY)
+    now = time.time()
+    if not force_refresh and entry and (now - entry.get("updated_at", 0) < CACHE_TTL_SECONDS):
+        items = entry.get("stocks", [])
+        if items:
+            return [_dict_to_meta(item) for item in items]
+
+    try:
+        fetched = _fetch_all_nse_equity()
+    except Exception:
+        # Use a stale complete list rather than silently substituting an index.
+        if entry and entry.get("stocks"):
+            return [_dict_to_meta(item) for item in entry["stocks"]]
+        return []
+
+    # Reuse known sectors from the cached Nifty 500 list when available.
+    sector_by_symbol = {
+        item.get("symbol", "").upper(): item.get("sector", "Other")
+        for item in cache.get("Nifty 500", {}).get("stocks", [])
+    }
+    for item in fetched:
+        item["sector"] = sector_by_symbol.get(item["symbol"], "Other")
+    cache[ALL_NSE_EQUITY] = {"updated_at": now, "stocks": fetched}
+    _save_cache(cache)
+    return [_dict_to_meta(item) for item in fetched]
 
 
 def _get_single_index(index_name: str, force_refresh: bool = False) -> List[StockMeta]:

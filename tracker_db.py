@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -65,6 +66,7 @@ def init_db() -> None:
                 username TEXT NOT NULL UNIQUE,
                 display_name TEXT NOT NULL,
                 password_hash TEXT NOT NULL,
+                email TEXT,
                 is_guest INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             )
@@ -76,6 +78,24 @@ def init_db() -> None:
                 token_hash TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
                 expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+
+        user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "email" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS password_reset_tokens (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_at TEXT,
                 created_at TEXT NOT NULL
             )
             """
@@ -209,10 +229,19 @@ def _create_user_profile_table(conn: sqlite3.Connection) -> None:
     )
 
 
+def normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def is_valid_email(email: str) -> bool:
+    return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalize_email(email)))
+
+
 def register_user(
     username: str,
     password: str,
     display_name: str = "",
+    email: str = "",
 ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
     """Create a new tester/user account with salted PBKDF2 password hashing."""
     init_db()
@@ -223,6 +252,9 @@ def register_user(
         return False, "Username 'local' is reserved.", None
     if len(password) < 6:
         return False, "Password must be at least 6 characters.", None
+    clean_email = normalize_email(email)
+    if clean_email and not is_valid_email(clean_email):
+        return False, "Enter a valid recovery email address.", None
 
     clean_display = display_name.strip() or clean_user
     now = datetime.now().isoformat(timespec="seconds")
@@ -232,15 +264,19 @@ def register_user(
         existing = conn.execute("SELECT id FROM users WHERE username = ?", (clean_user,)).fetchone()
         if existing:
             return False, f"Username '{clean_user}' is already taken.", None
+        if clean_email and conn.execute(
+            "SELECT id FROM users WHERE email = ?", (clean_email,)
+        ).fetchone():
+            return False, "That recovery email is already used by another account.", None
         cur = conn.execute(
             """
-            INSERT INTO users (username, display_name, password_hash, is_guest, created_at)
-            VALUES (?, ?, ?, 0, ?)
+            INSERT INTO users (username, display_name, password_hash, email, is_guest, created_at)
+            VALUES (?, ?, ?, ?, 0, ?)
             """,
-            (clean_user, clean_display, pw_hash, now),
+            (clean_user, clean_display, pw_hash, clean_email or None, now),
         )
         user_row = conn.execute(
-            "SELECT id, username, display_name, is_guest, created_at FROM users WHERE id = ?",
+            "SELECT id, username, display_name, email, is_guest, created_at FROM users WHERE id = ?",
             (cur.lastrowid,),
         ).fetchone()
     return True, "Account created!", dict(user_row) if user_row else None
@@ -260,6 +296,7 @@ def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
         "id": int(row["id"]),
         "username": row["username"],
         "display_name": row["display_name"],
+        "email": row["email"] or "",
         "is_guest": bool(row["is_guest"]),
         "created_at": row["created_at"],
     }
@@ -280,7 +317,7 @@ def create_guest_user() -> Dict[str, Any]:
             (guest_name, f"Guest ({guest_name[-4:].upper()})", pw_hash, now),
         )
         user_row = conn.execute(
-            "SELECT id, username, display_name, is_guest, created_at FROM users WHERE id = ?",
+            "SELECT id, username, display_name, email, is_guest, created_at FROM users WHERE id = ?",
             (cur.lastrowid,),
         ).fetchone()
     return dict(user_row)
@@ -322,7 +359,7 @@ def get_user_by_session_token(raw_token: str) -> Optional[Dict[str, Any]]:
     with _get_conn() as conn:
         row = conn.execute(
             """
-            SELECT u.id, u.username, u.display_name, u.is_guest, u.created_at
+            SELECT u.id, u.username, u.display_name, u.email, u.is_guest, u.created_at
             FROM user_sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ? AND s.expires_at > ?
@@ -335,6 +372,7 @@ def get_user_by_session_token(raw_token: str) -> Optional[Dict[str, Any]]:
         "id": int(row["id"]),
         "username": row["username"],
         "display_name": row["display_name"],
+        "email": row["email"] or "",
         "is_guest": bool(row["is_guest"]),
         "created_at": row["created_at"],
     }
@@ -348,6 +386,110 @@ def revoke_session_token(raw_token: str) -> None:
     token_hash = _hash_session_token(raw_token.strip())
     with _get_conn() as conn:
         conn.execute("DELETE FROM user_sessions WHERE token_hash = ?", (token_hash,))
+
+
+def set_recovery_email(user_id: int, email: str, current_password: str) -> Tuple[bool, str]:
+    """Set/change recovery email after verifying the current password."""
+    init_db()
+    clean_email = normalize_email(email)
+    if not is_valid_email(clean_email):
+        return False, "Enter a valid recovery email address."
+    with _get_conn() as conn:
+        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if not row or row["is_guest"] or not _verify_password(current_password, row["password_hash"]):
+            return False, "Current password is incorrect."
+        duplicate = conn.execute(
+            "SELECT id FROM users WHERE email = ? AND id != ?", (clean_email, int(user_id))
+        ).fetchone()
+        if duplicate:
+            return False, "That recovery email is already used by another account."
+        conn.execute("UPDATE users SET email = ? WHERE id = ?", (clean_email, int(user_id)))
+    return True, "Recovery email saved."
+
+
+def create_password_reset_token(
+    username_or_email: str, ttl_minutes: int = 30
+) -> Optional[Tuple[str, str]]:
+    """Create a single-use reset token and return (recovery_email, raw_token).
+
+    Returns None for unknown/guest/no-email accounts so callers can show the
+    same generic response without revealing whether an account exists.
+    """
+    init_db()
+    identifier = (username_or_email or "").strip().lower()
+    if not identifier:
+        return None
+    now = datetime.now()
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    expires = (now + timedelta(minutes=ttl_minutes)).isoformat(timespec="seconds")
+    with _get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT id, email FROM users
+            WHERE (username = ? OR email = ?) AND is_guest = 0 AND email IS NOT NULL
+            """,
+            (identifier, identifier),
+        ).fetchone()
+        if not row:
+            return None
+        # Basic rate limit: at most 3 unused tokens created in the last hour.
+        recent = conn.execute(
+            """
+            SELECT COUNT(*) AS n FROM password_reset_tokens
+            WHERE user_id = ? AND created_at > ?
+            """,
+            (int(row["id"]), (now - timedelta(hours=1)).isoformat(timespec="seconds")),
+        ).fetchone()["n"]
+        if recent >= 3:
+            return None
+        conn.execute(
+            "DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL",
+            (int(row["id"]),),
+        )
+        conn.execute(
+            """
+            INSERT INTO password_reset_tokens
+                (token_hash, user_id, expires_at, used_at, created_at)
+            VALUES (?, ?, ?, NULL, ?)
+            """,
+            (token_hash, int(row["id"]), expires, now.isoformat(timespec="seconds")),
+        )
+    return str(row["email"]), raw_token
+
+
+def reset_password_with_token(raw_token: str, new_password: str) -> Tuple[bool, str]:
+    """Reset a password with a valid token and revoke all existing sessions."""
+    init_db()
+    if len(new_password) < 6:
+        return False, "Password must be at least 6 characters."
+    token = (raw_token or "").strip()
+    if not token:
+        return False, "Enter the reset token from your email."
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    with _get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT user_id FROM password_reset_tokens
+            WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
+            """,
+            (token_hash, now_iso),
+        ).fetchone()
+        if not row:
+            return False, "Reset token is invalid or expired. Request a new one."
+        user_id = int(row["user_id"])
+        conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (_hash_password(new_password), user_id),
+        )
+        conn.execute(
+            "UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ?",
+            (now_iso, token_hash),
+        )
+        conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL", (user_id,))
+        conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
+    return True, "Password reset successfully. Sign in with your new password."
 
 
 def load_profile(user_id: int = 1) -> UserProfile:

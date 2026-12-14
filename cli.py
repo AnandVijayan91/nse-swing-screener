@@ -16,7 +16,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run NSE Swing Trading Screener from the terminal.")
     parser.add_argument(
         "--universe",
-        choices=["Nifty 50", "Nifty 100", "Nifty 500"],
+        choices=["Nifty 50", "Nifty 100", "Nifty 500", "All NSE Equity"],
         default="Nifty 50",
         help="NSE universe to scan (default: Nifty 50)",
     )
@@ -33,6 +33,9 @@ def main() -> None:
     args = parser.parse_args()
 
     universe = get_universe(args.universe)
+    if not universe:
+        print(f"Could not load the {args.universe} universe. Check the NSE connection and retry.")
+        return
     print(f"Scanning {len(universe)} stocks in {args.universe}...")
     stocks, indicator_frames, regime = run_screener(universe, force_refresh=args.refresh)
 

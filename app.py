@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 from plotly.subplots import make_subplots
 import streamlit as st
 
-from src.alerts import dispatch_digest
+from src.alerts import dispatch_digest, send_password_reset_email
 from src.backtester import backtest_stock, backtest_universe, summarize_r_trades
 from src.charges import calculate_groww_delivery_charges
 from src.groww_client import GrowwAuthError, GrowwClient, GrowwHolding, GrowwMargin, generate_access_token
@@ -39,6 +39,7 @@ from src.tracker_db import (
     authenticate_user,
     close_tracked_stock,
     create_guest_user,
+    create_password_reset_token,
     create_session_token,
     delete_tracked_stock,
     get_performance_stats,
@@ -47,8 +48,10 @@ from src.tracker_db import (
     list_tracked_stocks,
     load_profile,
     register_user,
+    reset_password_with_token,
     revoke_session_token,
     save_profile,
+    set_recovery_email,
     upsert_tracked_stock,
 )
 
@@ -213,7 +216,9 @@ def _render_auth_gate() -> Dict[str, Any]:
     st.caption("Live NSE swing setups, personal strategy fit, paper trading & Groww sync.")
 
     with st.container(border=True):
-        login_tab, signup_tab = st.tabs(["🔐 Sign In", "🆕 Create Account"])
+        login_tab, signup_tab, forgot_tab = st.tabs(
+            ["🔐 Sign In", "🆕 Create Account", "🔑 Forgot Password"]
+        )
 
         with login_tab:
             with st.form("login_form"):
@@ -231,17 +236,59 @@ def _render_auth_gate() -> Dict[str, Any]:
             with st.form("signup_form"):
                 new_user = st.text_input("Choose Username", placeholder="min 3 letters/numbers")
                 new_name = st.text_input("Display Name (optional)", placeholder="e.g. Anand")
+                new_email = st.text_input(
+                    "Recovery Email",
+                    placeholder="you@example.com",
+                    help="Used only to send a password-reset token if you forget your password.",
+                )
                 new_pw = st.text_input("Password (min 6 chars)", type="password")
                 new_pw2 = st.text_input("Confirm Password", type="password")
                 if st.form_submit_button("Create Account & Enter", type="primary", width="stretch"):
                     if new_pw != new_pw2:
                         st.error("Passwords do not match.")
                     else:
-                        ok, msg, created = register_user(new_user, new_pw, new_name)
+                        ok, msg, created = register_user(new_user, new_pw, new_name, new_email)
                         if ok and created:
                             _complete_login(created)
                             st.success(msg)
                             st.rerun()
+                        else:
+                            st.error(msg)
+
+        with forgot_tab:
+            st.caption(
+                "Enter your username or recovery email. If the account has a recovery "
+                "email, we will send a single-use reset token valid for 30 minutes."
+            )
+            with st.form("forgot_password_request_form"):
+                reset_identifier = st.text_input("Username or Recovery Email")
+                if st.form_submit_button("Email Reset Token", width="stretch"):
+                    reset = create_password_reset_token(reset_identifier)
+                    if reset:
+                        recovery_email, raw_token = reset
+                        try:
+                            send_password_reset_email(recovery_email, raw_token)
+                        except Exception:
+                            pass
+                    st.success(
+                        "If that account has a recovery email, a reset token has been sent."
+                    )
+            st.divider()
+            query_token = st.query_params.get("reset_token", "")
+            if isinstance(query_token, list):
+                query_token = query_token[0] if query_token else ""
+            with st.form("forgot_password_reset_form"):
+                reset_token = st.text_input("Reset Token", value=str(query_token))
+                reset_pw = st.text_input("New Password (min 6 chars)", type="password")
+                reset_pw2 = st.text_input("Confirm New Password", type="password")
+                if st.form_submit_button("Reset Password", type="primary", width="stretch"):
+                    if reset_pw != reset_pw2:
+                        st.error("Passwords do not match.")
+                    else:
+                        ok, msg = reset_password_with_token(reset_token, reset_pw)
+                        if ok:
+                            st.query_params.pop("reset_token", None)
+                            st.success(msg)
                         else:
                             st.error(msg)
 
@@ -601,6 +648,8 @@ def _perform_scan(universe_choice: str, custom_raw: str, user_id: int, force_ref
     st.session_state["indicator_frames"] = indicator_frames
     st.session_state["market_regime"] = regime
     st.session_state["last_scan_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    st.session_state["scan_universe_count"] = len(universe)
+    st.session_state["scan_result_count"] = len(results)
 
 
 # --- SIDEBAR: USER + UNIVERSE + PERSONAL PROFILE ---
@@ -612,14 +661,40 @@ with st.sidebar:
     if u_col2.button("Logout", width="stretch"):
         _clear_user_session()
         st.rerun()
+    if not auth_user.get("is_guest"):
+        with st.expander("🔑 Recovery Email", expanded=not auth_user.get("email")):
+            if auth_user.get("email"):
+                st.caption(f"Current: {auth_user['email']}")
+            else:
+                st.caption("Add an email so you can reset a forgotten password.")
+            with st.form("recovery_email_form"):
+                recovery_email = st.text_input(
+                    "Recovery Email",
+                    value=str(auth_user.get("email") or ""),
+                    placeholder="you@example.com",
+                )
+                current_password = st.text_input("Current Password", type="password")
+                if st.form_submit_button("Save Recovery Email", width="stretch"):
+                    ok, msg = set_recovery_email(
+                        CURRENT_USER_ID, recovery_email, current_password
+                    )
+                    if ok:
+                        auth_user["email"] = recovery_email.strip().lower()
+                        st.session_state["auth_user"] = auth_user
+                        st.success(msg)
+                    else:
+                        st.error(msg)
     st.divider()
     st.title("⚙️ Screener & Profile")
 
     universe_choice = st.selectbox(
         "NSE Universe",
-        ["Nifty 50", "Nifty 100", "Nifty 500", "Tracked & Custom Only"],
+        ["Nifty 50", "Nifty 100", "Nifty 500", "All NSE Equity", "Tracked & Custom Only"],
         index=0,
-        help="Nifty 50 scans ~50 blue-chip stocks in a few seconds; Nifty 500 scans the broad market.",
+        help=(
+            "All NSE Equity scans regular EQ-series mainboard shares (usually 2,000+). "
+            "It is much slower and includes illiquid small-cap stocks."
+        ),
     )
     custom_tickers = st.text_input(
         "Extra NSE Symbols (optional)",
@@ -634,6 +709,11 @@ with st.sidebar:
 
     if st.session_state.get("last_scan_time"):
         st.caption(f"Last updated: {st.session_state['last_scan_time']}")
+        if st.session_state.get("scan_universe_count"):
+            st.caption(
+                f"Universe: {st.session_state['scan_universe_count']:,} symbols | "
+                f"Scored: {st.session_state.get('scan_result_count', 0):,}"
+            )
 
     st.divider()
     st.subheader("🎯 Your Trading Interest")
@@ -825,7 +905,14 @@ with tab1:
 
     if indicator_frames:
         with st.expander("📈 1-Year Historical Backtest Across Scanned Universe", expanded=False):
-            bt_summaries = backtest_universe(indicator_frames)
+            # Keep the broad-universe backtest responsive; the full scan results
+            # remain available in the screener table.
+            backtest_frames = {
+                s.yf_ticker: indicator_frames[s.yf_ticker]
+                for s in stocks[:300]
+                if s.yf_ticker in indicator_frames
+            }
+            bt_summaries = backtest_universe(backtest_frames)
             bt_df = pd.DataFrame(
                 [
                     {
@@ -843,7 +930,7 @@ with tab1:
                 ]
             )
             st.dataframe(bt_df, width="stretch", hide_index=True)
-            st.caption("Walk-forward 1-year simulation: 50% partial exit at 2.0R, breakeven SL + 20 EMA trail on rest, 0.35% round-trip cost/slippage drag.")
+            st.caption("Walk-forward 1-year simulation on up to the top 300 ranked stocks: 50% partial exit at 2.0R, breakeven SL + 20 EMA trail on rest, 0.35% round-trip cost/slippage drag.")
 
 
 # =====================================================================

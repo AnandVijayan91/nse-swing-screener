@@ -1,6 +1,6 @@
 # NSE Swing Trading Screener & Groww Portfolio Tracker
 
-An interactive Python + Streamlit swing trading screener built specifically for **Indian NSE stocks (Nifty 50, Nifty 100, Nifty 500, and custom symbols)** powered by Yahoo Finance (`yfinance`), with a **Personal Interest & Style Inspector**, **SQLite Watchlist/Trade Journal**, and **Groww Account Sync**.
+An interactive Python + Streamlit swing trading screener built specifically for **Indian NSE stocks (Nifty 50, Nifty 100, Nifty 500, all regular EQ-series mainboard equity, and custom symbols)** powered by Yahoo Finance (`yfinance`), with a **Personal Interest & Style Inspector**, **SQLite Watchlist/Trade Journal**, and **Groww Account Sync**.
 
 ## Features
 
@@ -18,6 +18,7 @@ An interactive Python + Streamlit swing trading screener built specifically for 
    - Local SQLite (`data/portfolio.db`) **Paper & Live Trade Journal** with realized Net P&L, R-multiples, cumulative equity curve, and optional **Groww API / CSV sync**.
 
 4. **Near 52W High Preset & Safer Position Sizing**
+   - Optional **All NSE Equity** universe using NSE's mainboard equity list, restricted to regular EQ-series shares. This scan is slower and includes illiquid small-cap stocks.
    - Optional Chartink-style preset: within an adjustable distance (up to 25%) of the 250-day high, close above ₹20 and the 20 EMA, weekly RSI below 85, weekly higher high, previous-day volume above 70,000, and previous-week volume above 200,000.
    - Quantity is capped by both risk per trade and a configurable maximum allocation per stock (20% by default). Quantity can be 0 when even one share exceeds those limits.
 
@@ -38,6 +39,8 @@ python cli.py --universe "Nifty 50" --top 15
 ```
 
 ## Optional: Groww API Setup
+
+Forgot-password emails use `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASS` in `.env`. Set `APP_BASE_URL` to the deployed app URL to include a reset link; otherwise the email contains a token to paste into the Forgot Password tab. New users add a recovery email at signup, and existing users can add one from the sidebar.
 
 Copy `.env.example` to `.env` if you want your Groww credentials prefilled in the app:
 
