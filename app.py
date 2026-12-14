@@ -22,7 +22,7 @@ from src.fundamentals import build_decision_card, fetch_fundamentals
 from src.groww_client import GrowwAuthError, GrowwClient, GrowwHolding, GrowwMargin, generate_access_token
 from src.indicators import compute_indicators
 from src.portfolio import PortfolioPosition, assess_candidate, average_correlation, parse_manual_holdings, summarize_portfolio
-from src.nse_universe import StockMeta, build_sector_lookup, get_universe, strip_exchange_suffix, to_yf_ticker
+from src.nse_universe import ALL_NSE_EQUITY, StockMeta, build_sector_lookup, get_universe, strip_exchange_suffix, to_yf_ticker
 from src.profiler import (
     UserProfile,
     apply_personal_fit_scores,
@@ -1270,12 +1270,27 @@ elif page == "📊 Check a Stock":
     st.caption("First see the simple decision. Chart and detailed numbers are below it.")
     col_sel, col_custom = st.columns([2, 1])
     scanned_symbols = [s.symbol for s in sorted(stocks, key=lambda x: x.personal_fit_score, reverse=True)]
+    holding_symbols = [position.symbol for position in portfolio_summary.positions]
+    if "all_nse_symbols" not in st.session_state:
+        try:
+            st.session_state["all_nse_symbols"] = [meta.symbol for meta in get_universe(ALL_NSE_EQUITY)]
+        except Exception:
+            st.session_state["all_nse_symbols"] = []
     with col_sel:
         default_symbol = st.session_state.get("check_symbol", "")
-        options = scanned_symbols or ["RELIANCE"]
+        options = []
+        for symbol in holding_symbols + scanned_symbols + st.session_state["all_nse_symbols"]:
+            if symbol and symbol not in options:
+                options.append(symbol)
+        options = options or ["RELIANCE"]
         if default_symbol and default_symbol not in options:
             options = [default_symbol] + options
-        selected_sym = st.selectbox("Choose a stock", options=options, index=options.index(default_symbol) if default_symbol in options else 0)
+        selected_sym = st.selectbox(
+            "Search any NSE stock",
+            options=options,
+            index=options.index(default_symbol) if default_symbol in options else 0,
+            help="Your holdings appear first. You can search all NSE Equity symbols, even if the selected scan universe is smaller.",
+        )
     with col_custom:
         on_fly_sym = st.text_input("Or type another NSE symbol", placeholder="e.g. ZOMATO, SUZLON")
 
@@ -1285,7 +1300,7 @@ elif page == "📊 Check a Stock":
 
     if active_df is None and active_sym:
         with st.spinner(f"Fetching {active_sym}.NS from Yahoo Finance..."):
-            raw_frames, bench_close = download_ohlcv_batch([active_sym], period="1y")
+            raw_frames, bench_close = download_ohlcv_batch([active_sym], period="2y")
             yf_t = to_yf_ticker(active_sym)
             if yf_t in raw_frames:
                 meta = StockMeta(symbol=active_sym, yf_ticker=yf_t, name=active_sym, sector=build_sector_lookup().get(active_sym, "Other"))
