@@ -36,18 +36,23 @@ from src.screener import (
     run_screener,
 )
 from src.tracker_db import (
+    admin_reset_password,
     authenticate_user,
+    count_recovery_codes,
     close_tracked_stock,
     create_guest_user,
     create_password_reset_token,
     create_session_token,
+    generate_recovery_codes,
     delete_tracked_stock,
     get_performance_stats,
     get_user_by_session_token,
     init_db,
     list_tracked_stocks,
+    list_users_for_admin,
     load_profile,
     register_user,
+    reset_password_with_recovery_code,
     reset_password_with_token,
     revoke_session_token,
     save_profile,
@@ -215,6 +220,23 @@ def _render_auth_gate() -> Dict[str, Any]:
     st.title("📈 NSE Swing Screener")
     st.caption("Live NSE swing setups, personal strategy fit, paper trading & Groww sync.")
 
+    pending_user = st.session_state.get("pending_signup_user")
+    pending_codes = st.session_state.get("pending_recovery_codes")
+    if pending_user and pending_codes:
+        with st.container(border=True):
+            st.subheader("Save your recovery codes")
+            st.warning(
+                "These codes let you reset your password without email. "
+                "Save them somewhere safe; each code works once and they will not be shown again."
+            )
+            st.code("\n".join(pending_codes), language=None)
+            if st.button("I Saved My Recovery Codes", type="primary", width="stretch"):
+                st.session_state.pop("pending_signup_user", None)
+                st.session_state.pop("pending_recovery_codes", None)
+                _complete_login(pending_user)
+                st.rerun()
+        st.stop()
+
     with st.container(border=True):
         login_tab, signup_tab, forgot_tab = st.tabs(
             ["🔐 Sign In", "🆕 Create Account", "🔑 Forgot Password"]
@@ -237,9 +259,9 @@ def _render_auth_gate() -> Dict[str, Any]:
                 new_user = st.text_input("Choose Username", placeholder="min 3 letters/numbers")
                 new_name = st.text_input("Display Name (optional)", placeholder="e.g. Anand")
                 new_email = st.text_input(
-                    "Recovery Email",
+                    "Recovery Email (optional)",
                     placeholder="you@example.com",
-                    help="Used only to send a password-reset token if you forget your password.",
+                    help="Optional. You will also receive recovery codes that work without email.",
                 )
                 new_pw = st.text_input("Password (min 6 chars)", type="password")
                 new_pw2 = st.text_input("Confirm Password", type="password")
@@ -249,16 +271,45 @@ def _render_auth_gate() -> Dict[str, Any]:
                     else:
                         ok, msg, created = register_user(new_user, new_pw, new_name, new_email)
                         if ok and created:
-                            _complete_login(created)
-                            st.success(msg)
+                            codes_ok, _, codes = generate_recovery_codes(
+                                int(created["id"]), new_pw
+                            )
+                            if codes_ok:
+                                st.session_state["pending_signup_user"] = created
+                                st.session_state["pending_recovery_codes"] = codes
+                            else:
+                                _complete_login(created)
                             st.rerun()
                         else:
                             st.error(msg)
 
         with forgot_tab:
+            st.caption("Use one saved recovery code. No email is required.")
+            with st.form("recovery_code_reset_form"):
+                recovery_username = st.text_input("Username", key="recovery_username")
+                recovery_code = st.text_input(
+                    "Recovery Code", placeholder="XXXX-XXXX-XXXX"
+                )
+                recovery_pw = st.text_input(
+                    "New Password (min 6 chars)", type="password", key="recovery_pw"
+                )
+                recovery_pw2 = st.text_input(
+                    "Confirm New Password", type="password", key="recovery_pw2"
+                )
+                if st.form_submit_button(
+                    "Reset Password with Recovery Code", type="primary", width="stretch"
+                ):
+                    if recovery_pw != recovery_pw2:
+                        st.error("Passwords do not match.")
+                    else:
+                        ok, msg = reset_password_with_recovery_code(
+                            recovery_username, recovery_code, recovery_pw
+                        )
+                        st.success(msg) if ok else st.error(msg)
+            st.divider()
             st.caption(
-                "Enter your username or recovery email. If the account has a recovery "
-                "email, we will send a single-use reset token valid for 30 minutes."
+                "No recovery code? Ask the app admin to reset your password. "
+                "If you added a recovery email, you can also request an email token below."
             )
             with st.form("forgot_password_request_form"):
                 reset_identifier = st.text_input("Username or Recovery Email")
@@ -662,11 +713,36 @@ with st.sidebar:
         _clear_user_session()
         st.rerun()
     if not auth_user.get("is_guest"):
-        with st.expander("🔑 Recovery Email", expanded=not auth_user.get("email")):
+        with st.expander("🔑 Account Security", expanded=False):
+            st.caption(
+                f"Unused recovery codes: {count_recovery_codes(CURRENT_USER_ID)}. "
+                "Generating new codes replaces unused old codes."
+            )
+            with st.form("recovery_codes_form"):
+                codes_password = st.text_input(
+                    "Current Password for Recovery Codes", type="password"
+                )
+                if st.form_submit_button("Generate New Recovery Codes", width="stretch"):
+                    ok, msg, codes = generate_recovery_codes(
+                        CURRENT_USER_ID, codes_password
+                    )
+                    if ok:
+                        st.session_state["shown_recovery_codes"] = codes
+                        st.success(msg)
+                    else:
+                        st.error(msg)
+            if st.session_state.get("shown_recovery_codes"):
+                st.code(
+                    "\n".join(st.session_state["shown_recovery_codes"]), language=None
+                )
+                if st.button("I Saved These Codes", width="stretch"):
+                    st.session_state.pop("shown_recovery_codes", None)
+                    st.rerun()
+            st.divider()
             if auth_user.get("email"):
                 st.caption(f"Current: {auth_user['email']}")
             else:
-                st.caption("Add an email so you can reset a forgotten password.")
+                st.caption("Recovery email is optional if you save recovery codes.")
             with st.form("recovery_email_form"):
                 recovery_email = st.text_input(
                     "Recovery Email",
@@ -684,6 +760,29 @@ with st.sidebar:
                         st.success(msg)
                     else:
                         st.error(msg)
+    if auth_user.get("is_admin"):
+        with st.expander("🛡️ Admin: Reset User Password", expanded=False):
+            admin_users = list_users_for_admin(CURRENT_USER_ID)
+            usernames = [u["username"] for u in admin_users]
+            if usernames:
+                with st.form("admin_reset_password_form"):
+                    target_username = st.selectbox("User", usernames)
+                    admin_new_pw = st.text_input(
+                        "Temporary New Password (min 6 chars)", type="password"
+                    )
+                    admin_new_pw2 = st.text_input(
+                        "Confirm Temporary Password", type="password"
+                    )
+                    if st.form_submit_button("Reset User Password", width="stretch"):
+                        if admin_new_pw != admin_new_pw2:
+                            st.error("Passwords do not match.")
+                        else:
+                            ok, msg = admin_reset_password(
+                                CURRENT_USER_ID, target_username, admin_new_pw
+                            )
+                            st.success(msg) if ok else st.error(msg)
+            else:
+                st.caption("No users found.")
     st.divider()
     st.title("⚙️ Screener & Profile")
 

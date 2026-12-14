@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 from datetime import datetime
 
 from src.backtester import backtest_universe
 from src.nse_universe import get_universe
 from src.profiler import apply_personal_fit_scores, inspect_personal_interest, refresh_copy_cards
 from src.screener import attach_earnings_warnings, run_screener
-from src.tracker_db import list_tracked_stocks, load_profile
+from src.tracker_db import list_tracked_stocks, load_profile, server_admin_reset_password
 
 
 def main() -> None:
@@ -30,7 +31,23 @@ def main() -> None:
     parser.add_argument("--refresh", action="store_true", help="Bypass 20-minute OHLCV disk cache")
     parser.add_argument("--backtest", action="store_true", help="Print 1-year walk-forward strategy backtest")
     parser.add_argument("--csv", type=str, default="", help="Optional path to export full results CSV")
+    parser.add_argument(
+        "--admin-reset-password",
+        metavar="USERNAME",
+        default="",
+        help="Reset a user's password from the server (prompts securely)",
+    )
     args = parser.parse_args()
+
+    if args.admin_reset_password:
+        new_password = getpass.getpass("Temporary new password: ")
+        confirm = getpass.getpass("Confirm temporary password: ")
+        if new_password != confirm:
+            print("Passwords do not match.")
+            return
+        ok, msg = server_admin_reset_password(args.admin_reset_password, new_password)
+        print(msg)
+        return
 
     universe = get_universe(args.universe)
     if not universe:

@@ -19,10 +19,13 @@ from src.nse_universe import StockMeta, get_universe, parse_equity_list_csv, par
 from src.profiler import UserProfile, apply_personal_fit_scores, calculate_position_size, inspect_personal_interest, select_diversified_top
 from src.screener import MarketRegime, evaluate_stock
 from src.tracker_db import (
+    admin_reset_password,
     authenticate_user,
+    count_recovery_codes,
     close_tracked_stock,
     create_guest_user,
     create_password_reset_token,
+    generate_recovery_codes,
     create_session_token,
     delete_tracked_stock,
     get_performance_stats,
@@ -30,6 +33,7 @@ from src.tracker_db import (
     list_tracked_stocks,
     load_profile,
     register_user,
+    reset_password_with_recovery_code,
     reset_password_with_token,
     save_profile,
     upsert_tracked_stock,
@@ -303,6 +307,44 @@ RELIANCE,Duplicate Limited,EQ,29-NOV-1995,10,1,INE002A01018,10
                 self.assertFalse(reset_password_with_token(reset[1], "anotherpass")[0])
                 from src.tracker_db import get_user_by_session_token
                 self.assertIsNone(get_user_by_session_token(old_session))
+
+                codes_ok, _, codes = generate_recovery_codes(
+                    email_user["id"], "newsecret"
+                )
+                self.assertTrue(codes_ok)
+                self.assertEqual(len(codes), 8)
+                self.assertEqual(count_recovery_codes(email_user["id"]), 8)
+                self.assertTrue(
+                    reset_password_with_recovery_code(
+                        "emailuser", codes[0], "recovered123"
+                    )[0]
+                )
+                self.assertFalse(
+                    reset_password_with_recovery_code(
+                        "emailuser", codes[0], "recovered456"
+                    )[0]
+                )
+                self.assertIsNotNone(authenticate_user("emailuser", "recovered123"))
+
+                import os
+                os.environ["ADMIN_USERNAME"] = "adminuser"
+                try:
+                    admin_ok, _, admin_user = register_user(
+                        "adminuser", "adminsecret", "Admin"
+                    )
+                finally:
+                    os.environ.pop("ADMIN_USERNAME", None)
+                self.assertTrue(admin_ok)
+                self.assertTrue(admin_user["is_admin"])
+                self.assertFalse(
+                    admin_reset_password(u1["id"], "emailuser", "hacked123")[0]
+                )
+                self.assertTrue(
+                    admin_reset_password(
+                        admin_user["id"], "emailuser", "temporary123"
+                    )[0]
+                )
+                self.assertIsNotNone(authenticate_user("emailuser", "temporary123"))
 
                 upsert_tracked_stock("INFY", status="Open", trade_mode="Paper", user_id=u1["id"])
                 save_profile(UserProfile(capital_inr=50000.0), user_id=u1["id"])
