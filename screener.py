@@ -16,6 +16,7 @@ import pandas as pd
 import yfinance as yf
 
 from src.indicators import compute_indicators
+from src.nse_bhavcopy import apply_bhavcopy_to_frame, fetch_latest_bhavcopy
 from src.nse_universe import StockMeta, build_sector_lookup, strip_exchange_suffix, to_yf_ticker
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -118,6 +119,8 @@ class ScreenedStock:
     pct_from_250d_high: float = -100.0
     history_bars: int = 0
     near_52w_preset: bool = False
+    price_date: str = ""
+    data_source: str = "Yahoo Finance"
 
 
 def _extract_ticker_df(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:
@@ -144,7 +147,15 @@ def _extract_ticker_df(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:
 
     if "Close" not in sub.columns:
         return pd.DataFrame()
-    return sub.dropna(subset=["Close"]).copy()
+    # Yahoo sometimes publishes today's Open/High/Low/Volume before Close.
+    # Keep that final incomplete bar so download_ohlcv_batch can repair Close
+    # from fast_info instead of silently showing the previous day as current.
+    cleaned = sub.dropna(subset=["Close"]).copy()
+    if len(sub) and pd.isna(sub.iloc[-1].get("Close")):
+        last = sub.iloc[-1]
+        if pd.notna(last.get("Volume")) and float(last.get("Volume") or 0) > 0:
+            cleaned = pd.concat([cleaned, sub.tail(1)])
+    return cleaned
 
 
 def _load_ohlcv_cache() -> Dict[str, dict]:
@@ -240,6 +251,32 @@ def fetch_market_regime(force_refresh: bool = False) -> MarketRegime:
     return regime_obj
 
 
+
+def repair_incomplete_close(ticker: str, frame: pd.DataFrame) -> pd.DataFrame:
+    """Fill Yahoo's missing latest Close from its last traded price."""
+    if frame.empty or pd.notna(frame.iloc[-1].get("Close")):
+        return frame
+    try:
+        info = yf.Ticker(ticker).fast_info
+        last_price = float(info.get("lastPrice") or 0)
+    except Exception:
+        info = {}
+        last_price = 0.0
+    if last_price <= 0:
+        return frame.dropna(subset=["Close"]).copy()
+    repaired = frame.copy()
+    values = {
+        "Open": info.get("open") or last_price,
+        "High": info.get("dayHigh") or last_price,
+        "Low": info.get("dayLow") or last_price,
+        "Close": last_price,
+    }
+    for column, value in values.items():
+        if column in repaired.columns and pd.isna(repaired.iloc[-1].get(column)):
+            repaired.iloc[-1, repaired.columns.get_loc(column)] = float(value)
+    return repaired
+
+
 def download_ohlcv_batch(
     tickers: List[str],
     period: str = "1y",
@@ -297,7 +334,7 @@ def download_ohlcv_batch(
                 continue
 
             for t in chunk:
-                sub = _extract_ticker_df(raw, t)
+                sub = repair_incomplete_close(t, _extract_ticker_df(raw, t))
                 if not sub.empty:
                     frames[t] = sub
                     if period == "1y":
@@ -305,6 +342,18 @@ def download_ohlcv_batch(
 
         if period == "1y":
             _save_ohlcv_cache(cache)
+
+    # Official NSE EOD overlay for every equity. Yahoo remains the historical
+    # source, but the latest bar is aligned to NSE bhavcopy when published.
+    snapshot = fetch_latest_bhavcopy(force_refresh=force_refresh)
+    if snapshot:
+        for ticker in list(frames):
+            if ticker == "^NSEI":
+                continue
+            aligned, applied = apply_bhavcopy_to_frame(strip_exchange_suffix(ticker), frames[ticker], snapshot)
+            if applied:
+                aligned.attrs["data_source"] = f"NSE bhavcopy {snapshot.trade_date.isoformat()} + Yahoo history"
+                frames[ticker] = aligned
 
     bench_df = frames.pop("^NSEI", pd.DataFrame())
     bench_close = bench_df["Close"].astype(float) if not bench_df.empty else pd.Series(dtype=float)
@@ -645,6 +694,8 @@ def evaluate_stock(
         name=meta.name,
         sector=meta.sector,
         close=round(close, 2),
+        price_date=str(df.index[-1].date()) if hasattr(df.index[-1], "date") else str(df.index[-1]),
+        data_source=str(raw_df.attrs.get("data_source", "Yahoo Finance")),
         change_1d_pct=round(_safe_float(last["Ret_1D_Pct"]), 2),
         ret_5d_pct=round(_safe_float(last["Ret_5D_Pct"]), 2),
         ret_20d_pct=round(_safe_float(last["Ret_20D_Pct"]), 2),

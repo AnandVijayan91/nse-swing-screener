@@ -715,7 +715,7 @@ elif auto_refresh and st.session_state.get("market_regime"):
     if age_sec > 900:
         should_auto_scan = True
 
-DATA_SCHEMA_VERSION = "nse-bhavcopy-v1"
+DATA_SCHEMA_VERSION = "nse-bhavcopy-v2"
 if st.session_state.get("data_schema_version") != DATA_SCHEMA_VERSION:
     should_auto_scan = True
     st.session_state["data_schema_version"] = DATA_SCHEMA_VERSION
@@ -723,6 +723,13 @@ if scan_clicked or should_auto_scan:
     _perform_scan(universe_choice, custom_tickers, user_id=CURRENT_USER_ID, force_refresh=scan_clicked)
 
 stocks: List[ScreenedStock] = st.session_state.get("screened_stocks", [])
+if stocks and any(not getattr(stock, "price_date", "") for stock in stocks):
+    if not st.session_state.get("stale_schema_rescan_done"):
+        st.session_state["stale_schema_rescan_done"] = True
+        st.session_state.pop("screened_stocks", None)
+        st.session_state.pop("indicator_frames", None)
+        st.rerun()
+    st.error("Old cached price data detected. Please reboot the app from Manage app → Reboot app, then refresh stocks.")
 indicator_frames: Dict[str, pd.DataFrame] = st.session_state.get("indicator_frames", {})
 regime = st.session_state.get("market_regime")
 
