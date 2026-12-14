@@ -20,7 +20,7 @@ from src.charges import calculate_groww_delivery_charges
 from src.fundamentals import build_decision_card, fetch_fundamentals
 from src.groww_client import GrowwAuthError, GrowwClient, GrowwHolding, GrowwMargin, generate_access_token
 from src.indicators import compute_indicators
-from src.portfolio import PortfolioPosition, assess_candidate, average_correlation, summarize_portfolio
+from src.portfolio import PortfolioPosition, assess_candidate, average_correlation, parse_manual_holdings, summarize_portfolio
 from src.nse_universe import StockMeta, build_sector_lookup, get_universe, strip_exchange_suffix, to_yf_ticker
 from src.profiler import (
     UserProfile,
@@ -1362,26 +1362,29 @@ elif page == "💼 My Trades":
     st.caption("Your watchlist, paper trades, live trades, and results in one place.")
 
     # Add/Update Stock Form
-    with st.expander("➕ Add or Update a Tracked / Paper Trade Manually", expanded=False):
+    with st.expander("➕ Add shares I already own", expanded=True):
+        st.caption("No Groww sync needed. Add each holding once; the app will use it for money-safety and portfolio-fit checks.")
         with st.form("manual_track_form"):
             fc1, fc2, fc3 = st.columns(3)
             f_sym = fc1.text_input("NSE Symbol", placeholder="RELIANCE")
-            f_mode = fc2.selectbox("Mode", ["Paper", "Live"])
+            f_mode = fc2.selectbox("Type", ["Live", "Paper"])
             f_status = fc3.selectbox("Status", ["Open", "Watching", "Closed"])
             fc4, fc5 = st.columns(2)
-            f_setup = fc4.selectbox("Setup", ["Trend Pullback", "Momentum Breakout", "Mean Reversion", "Long-term / Other"])
-            f_qty = fc5.number_input("Quantity", min_value=0, value=10, step=1)
+            f_setup = fc4.selectbox("Reason / setup", ["Long-term / Other", "Trend Pullback", "Momentum Breakout", "Mean Reversion"])
+            f_qty = fc5.number_input("How many shares?", min_value=0, value=10, step=1)
 
             fc6, fc7, fc8, fc9 = st.columns(4)
-            f_entry = fc6.number_input("Entry / Avg Price (₹)", min_value=0.0, value=0.0, step=1.0)
-            f_sl = fc7.number_input("Stop Loss (₹)", min_value=0.0, value=0.0, step=1.0)
-            f_tgt = fc8.number_input("Target (₹)", min_value=0.0, value=0.0, step=1.0)
+            f_entry = fc6.number_input("Average buying price (₹)", min_value=0.0, value=0.0, step=1.0)
+            f_sl = fc7.number_input("Stop loss (₹, optional)", min_value=0.0, value=0.0, step=1.0)
+            f_tgt = fc8.number_input("Target (₹, optional)", min_value=0.0, value=0.0, step=1.0)
             f_notes = fc9.text_input("Notes", placeholder="Bounce off 20 EMA")
 
-            if st.form_submit_button("Save Stock"):
+            if st.form_submit_button("Save holding"):
                 if f_sym.strip():
+                    clean_symbol = strip_exchange_suffix(f_sym)
                     upsert_tracked_stock(
-                        symbol=f_sym,
+                        symbol=clean_symbol,
+                        sector=(stocks_by_symbol[clean_symbol].sector if clean_symbol in stocks_by_symbol else build_sector_lookup().get(clean_symbol, "Other")),
                         status=f_status,
                         trade_mode=f_mode,
                         setup_type=f_setup,
@@ -1397,6 +1400,33 @@ elif page == "💼 My Trades":
                     st.rerun()
                 else:
                     st.error("Please enter an NSE symbol.")
+
+    with st.expander("➕ Add many holdings by pasting a list", expanded=False):
+        st.caption("One holding per line: SYMBOL, QUANTITY, AVERAGE PRICE, STOP LOSS (optional). Example: RELIANCE, 20, 2850, 2600")
+        bulk_text = st.text_area("Paste holdings", placeholder="RELIANCE, 20, 2850, 2600\nTCS, 10, 3900\nHDFCBANK, 50, 1650, 1500", height=130)
+        if st.button("Save all holdings", type="primary"):
+            parsed_holdings = parse_manual_holdings(bulk_text)
+            if not parsed_holdings:
+                st.error("I could not read any holdings. Please use: SYMBOL, QUANTITY, AVERAGE PRICE")
+            else:
+                lookup = build_sector_lookup()
+                for holding in parsed_holdings:
+                    symbol = str(holding["symbol"])
+                    upsert_tracked_stock(
+                        symbol=symbol,
+                        sector=(stocks_by_symbol[symbol].sector if symbol in stocks_by_symbol else lookup.get(symbol, "Other")),
+                        status="Open",
+                        trade_mode="Live",
+                        setup_type="Long-term / Other",
+                        entry_price=float(holding["average_price"]),
+                        stop_loss=float(holding["stop_loss"]),
+                        quantity=int(holding["quantity"]),
+                        source="Manual",
+                        notes="Existing holding added manually",
+                        user_id=CURRENT_USER_ID,
+                    )
+                st.success(f"Saved {len(parsed_holdings)} holdings. Today-page money safety will now include them.")
+                st.rerun()
 
     tf1, tf2 = st.columns(2)
     mode_filter = tf1.radio("Trade Mode", ["All", "Paper", "Live"], horizontal=True)

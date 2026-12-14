@@ -186,3 +186,32 @@ def average_correlation(candidate_symbol: str, positions: List[PortfolioPosition
             if corr == corr:  # not NaN
                 values.append(float(corr))
     return sum(values) / len(values) if values else None
+
+
+def parse_manual_holdings(text: str) -> List[Dict[str, float | str]]:
+    """Parse pasted holdings: SYMBOL, QUANTITY, AVERAGE PRICE[, STOP LOSS]."""
+    holdings: List[Dict[str, float | str]] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.lower().startswith(("symbol", "stock", "scrip")):
+            continue
+        parts = [part.strip() for part in line.replace("\t", ",").replace(";", ",").split(",")]
+        if len(parts) == 1:
+            parts = line.split()
+        if len(parts) < 3:
+            continue
+        try:
+            quantity = int(float(parts[1].replace(",", "")))
+            average_price = float(parts[2].replace("₹", "").replace(",", ""))
+            stop_loss = float(parts[3].replace("₹", "").replace(",", "")) if len(parts) > 3 and parts[3] else 0.0
+        except ValueError:
+            continue
+        symbol = parts[0].upper().replace(".NS", "")
+        if symbol and quantity > 0 and average_price > 0:
+            holdings.append({
+                "symbol": symbol,
+                "quantity": quantity,
+                "average_price": average_price,
+                "stop_loss": stop_loss,
+            })
+    return holdings

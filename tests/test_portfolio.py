@@ -1,6 +1,6 @@
 import unittest
 
-from src.portfolio import PortfolioPosition, assess_candidate, summarize_portfolio
+from src.portfolio import PortfolioPosition, assess_candidate, parse_manual_holdings, summarize_portfolio
 
 
 class TestPortfolioRisk(unittest.TestCase):
@@ -29,6 +29,14 @@ class TestPortfolioRisk(unittest.TestCase):
         fit = assess_candidate(summary, "TCS", "Technology", 3000, 2850, 10, 20)
         self.assertEqual(fit.status, "Fits your portfolio")
         self.assertEqual(fit.safer_quantity, 10)
+
+
+    def test_parse_manual_holdings(self):
+        rows = parse_manual_holdings("Symbol, Quantity, Average Price\nRELIANCE, 20, 2850, 2600\nTCS 10 3900\nBADLINE")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["symbol"], "RELIANCE")
+        self.assertEqual(rows[0]["stop_loss"], 2600)
+        self.assertEqual(rows[1]["quantity"], 10)
 
 
 if __name__ == "__main__":
