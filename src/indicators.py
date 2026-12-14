@@ -89,6 +89,12 @@ def compute_indicators(df: pd.DataFrame, benchmark_close: pd.Series | None = Non
     out["High_52W"] = high.rolling(252, min_periods=60).max()
     out["Low_52W"] = low.rolling(252, min_periods=60).min()
     out["Pct_From_52W_High"] = ((close - out["High_52W"]) / out["High_52W"].replace(0.0, np.nan)) * 100.0
+    # Chartink-style preset inputs. The 250-day high requires a full lookback so
+    # recently listed stocks are not labelled as being near a true 52-week high.
+    out["High_250D"] = high.rolling(250, min_periods=250).max()
+    out["Pct_From_250D_High"] = ((close - out["High_250D"]) / out["High_250D"].replace(0.0, np.nan)) * 100.0
+    out["History_Bars"] = np.arange(1, len(out) + 1)
+    out["Prev_Day_Volume"] = volume.shift(1)
 
     # Tightness / Volatility Contraction (10-day range vs 40-day range)
     range_10 = (high.rolling(10).max() - low.rolling(10).min()) / close.replace(0.0, np.nan)
@@ -114,6 +120,47 @@ def compute_indicators(df: pd.DataFrame, benchmark_close: pd.Series | None = Non
         out["Weekly_EMA_10"] = out["EMA_50"]
         out["Weekly_EMA_30"] = out["SMA_150"]
         out["Weekly_Uptrend"] = close > out["EMA_50"]
+
+    # Weekly structure without look-ahead: current week-to-date high is compared
+    # with the previous completed week; volume is the previous completed week.
+    # Weekly RSI uses completed weekly closes plus the current close as the
+    # in-progress weekly close, matching a live weekly chart without using
+    # prices from later in the week for historical rows.
+    if isinstance(out.index, pd.DatetimeIndex) and len(out) >= 10:
+        week_key = out.index.to_period("W-FRI")
+        weekly = pd.DataFrame(
+            {"Close": close, "High": high, "Volume": volume}, index=out.index
+        ).groupby(week_key).agg({"Close": "last", "High": "max", "Volume": "sum"})
+        prev_week_high = weekly["High"].shift(1)
+        prev_week_volume = weekly["Volume"].shift(1)
+        week_high_to_date = high.groupby(week_key).cummax()
+        out["Weekly_Higher_High"] = (
+            week_high_to_date.to_numpy() > week_key.map(prev_week_high).to_numpy(dtype=float)
+        )
+        out["Prev_Week_Volume"] = week_key.map(prev_week_volume).to_numpy(dtype=float)
+
+        weekly_closes = weekly["Close"].to_numpy(dtype=float)
+        week_positions = {week: i for i, week in enumerate(weekly.index)}
+        weekly_rsi = np.full(len(out), np.nan)
+        for row_idx, (week, current_close) in enumerate(zip(week_key, close.to_numpy(dtype=float))):
+            pos = week_positions[week]
+            closes = np.append(weekly_closes[:pos], current_close)
+            if len(closes) < 15:
+                continue
+            changes = np.diff(closes)
+            gains = np.clip(changes, 0.0, None)
+            losses = np.clip(-changes, 0.0, None)
+            avg_gain = gains[:14].mean()
+            avg_loss = losses[:14].mean()
+            for gain, loss in zip(gains[14:], losses[14:]):
+                avg_gain = ((avg_gain * 13.0) + gain) / 14.0
+                avg_loss = ((avg_loss * 13.0) + loss) / 14.0
+            weekly_rsi[row_idx] = 100.0 if avg_loss == 0 else 100.0 - (100.0 / (1.0 + avg_gain / avg_loss))
+        out["Weekly_RSI_14"] = weekly_rsi
+    else:
+        out["Weekly_Higher_High"] = False
+        out["Prev_Week_Volume"] = np.nan
+        out["Weekly_RSI_14"] = np.nan
 
     # Relative strength vs Nifty 50 (outperformance in % points over 20D & 60D)
     if benchmark_close is not None and not benchmark_close.empty:

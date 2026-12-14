@@ -22,7 +22,29 @@ class UserProfile:
     capital_inr: float = 200000.0
     risk_per_trade_pct: float = 1.5
     max_atr_pct: float = 4.5
+    max_position_pct: float = 20.0
     preferred_sectors: List[str] = field(default_factory=list)
+
+
+def calculate_position_size(
+    capital_inr: float,
+    risk_per_trade_pct: float,
+    entry_price: float,
+    stop_loss: float,
+    max_position_pct: float = 20.0,
+) -> int:
+    """Return risk-sized quantity capped by maximum allocation to one stock.
+
+    Returns 0 when even one share would exceed the risk budget or allocation
+    cap; quantity is never forced up to one share.
+    """
+    if capital_inr <= 0 or entry_price <= 0 or stop_loss >= entry_price:
+        return 0
+    risk_budget = capital_inr * max(0.0, risk_per_trade_pct) / 100.0
+    allocation_budget = capital_inr * min(100.0, max(0.0, max_position_pct)) / 100.0
+    qty_by_risk = int(risk_budget // (entry_price - stop_loss))
+    qty_by_allocation = int(allocation_budget // entry_price)
+    return max(0, min(qty_by_risk, qty_by_allocation))
 
 
 @dataclass
@@ -218,14 +240,20 @@ def apply_personal_fit_scores(
         s.personal_fit_score = round(max(0.0, min(100.0, fit)), 1)
         s.fit_notes = notes or ["Balanced fit across your criteria"]
 
-        # Position sizing from user's capital & risk %
-        risk_per_share = max(0.01, s.entry_price - s.stop_loss)
-        budget_risk = max(1.0, profile.capital_inr * (profile.risk_per_trade_pct / 100.0))
-        qty_by_risk = int(budget_risk // risk_per_share)
-        max_qty_by_cap = int(profile.capital_inr // max(1.0, s.entry_price))
-        if max_qty_by_cap < 1:
+        # Position sizing from capital, risk %, and max allocation per stock.
+        # Size at the top of the entry zone so buying there does not silently
+        # increase capital or planned risk beyond the displayed quantity.
+        sizing_entry = max(s.entry_price, s.entry_zone_high or s.entry_price)
+        risk_per_share = max(0.01, sizing_entry - s.stop_loss)
+        s.suggested_qty = calculate_position_size(
+            profile.capital_inr,
+            profile.risk_per_trade_pct,
+            sizing_entry,
+            s.stop_loss,
+            profile.max_position_pct,
+        )
+        if s.suggested_qty < 1:
             s.affordable = False
-            s.suggested_qty = 0
             s.capital_required = 0.0
             s.max_risk_inr = 0.0
             s.expected_profit_t1 = 0.0
@@ -234,16 +262,18 @@ def apply_personal_fit_scores(
             s.net_profit_t1 = 0.0
             s.net_profit_t2 = 0.0
             s.breakeven_price = 0.0
-            notes.append(f"Share price (₹{s.entry_price:,.0f}) exceeds Swing Capital (₹{profile.capital_inr:,.0f})")
+            notes.append(
+                "No quantity fits the risk budget and "
+                f"{profile.max_position_pct:.0f}% maximum position allocation"
+            )
         else:
             s.affordable = True
-            s.suggested_qty = max(1, min(qty_by_risk, max_qty_by_cap))
-            s.capital_required = round(s.suggested_qty * s.entry_price, 2)
+            s.capital_required = round(s.suggested_qty * sizing_entry, 2)
             s.max_risk_inr = round(s.suggested_qty * risk_per_share, 2)
-            s.expected_profit_t1 = round(s.suggested_qty * max(0.0, s.target_1 - s.entry_price), 2)
-            s.expected_profit_t2 = round(s.suggested_qty * max(0.0, s.target_2 - s.entry_price), 2)
-            cost_t1 = calculate_groww_delivery_charges(s.entry_price, s.target_1, s.suggested_qty)
-            cost_t2 = calculate_groww_delivery_charges(s.entry_price, s.target_2, s.suggested_qty)
+            s.expected_profit_t1 = round(s.suggested_qty * max(0.0, s.target_1 - sizing_entry), 2)
+            s.expected_profit_t2 = round(s.suggested_qty * max(0.0, s.target_2 - sizing_entry), 2)
+            cost_t1 = calculate_groww_delivery_charges(sizing_entry, s.target_1, s.suggested_qty)
+            cost_t2 = calculate_groww_delivery_charges(sizing_entry, s.target_2, s.suggested_qty)
             s.est_charges_t1 = cost_t1.total_charges
             s.net_profit_t1 = cost_t1.net_pnl
             s.net_profit_t2 = cost_t2.net_pnl
@@ -303,7 +333,7 @@ def refresh_copy_cards(stocks: List[ScreenedStock], capital_inr: float) -> None:
             f"{s.suggested_qty} shares | ₹{s.capital_required:,.2f} "
             f"(Max Risk: ₹{s.max_risk_inr:,.2f} | Est. Groww Charges: ₹{s.est_charges_t1:,.2f} | Breakeven: ₹{s.breakeven_price:,.2f})"
             if s.affordable
-            else f"OVER BUDGET (1 share ₹{s.entry_price:,.2f} > Capital ₹{capital_inr:,.2f})"
+            else "NO QTY FITS RISK / ALLOCATION LIMITS"
         )
         alerts: List[str] = []
         if s.earnings_warning:

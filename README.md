@@ -17,7 +17,11 @@ An interactive Python + Streamlit swing trading screener built specifically for 
    - Multi-pane Plotly candlestick chart (`20 EMA`, `50 SMA`, `200 SMA`, Bollinger Bands, Volume, `RSI 14`) and ATR Position Sizer.
    - Local SQLite (`data/portfolio.db`) **Paper & Live Trade Journal** with realized Net P&L, R-multiples, cumulative equity curve, and optional **Groww API / CSV sync**.
 
-4. **Automated Daily Alerts (`notify.py`)**
+4. **Near 52W High Preset & Safer Position Sizing**
+   - Optional Chartink-style preset: within an adjustable distance (up to 25%) of the 250-day high, close above ₹20 and the 20 EMA, weekly RSI below 85, weekly higher high, previous-day volume above 70,000, and previous-week volume above 200,000.
+   - Quantity is capped by both risk per trade and a configurable maximum allocation per stock (20% by default). Quantity can be 0 when even one share exceeds those limits.
+
+5. **Automated Daily Alerts (`notify.py`)**
    - Run `python notify.py` (or schedule via Windows Task Scheduler at 3:45 PM IST) to save `data/latest_digest.txt` and dispatch urgent SL/Target alerts + Top 3 setups via Windows Toast, Telegram, or Email SMTP.
 
 ## Quick Start

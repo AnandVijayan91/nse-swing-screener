@@ -23,6 +23,7 @@ from src.nse_universe import StockMeta, build_sector_lookup, get_universe, strip
 from src.profiler import (
     UserProfile,
     apply_personal_fit_scores,
+    calculate_position_size,
     inspect_personal_interest,
     refresh_copy_cards,
     select_diversified_top,
@@ -341,6 +342,11 @@ def _stocks_to_df(stocks: List[ScreenedStock]) -> pd.DataFrame:
                 "RS 20D %": s.rs_20d_pct,
                 "RS 60D %": s.rs_60d_pct,
                 "From 52W High %": s.pct_from_52w_high,
+                "Near 52W Preset": "Yes" if s.near_52w_preset else "No",
+                "Weekly RSI": s.weekly_rsi_14,
+                "Weekly Higher High": "Yes" if s.weekly_higher_high else "No",
+                "Prev Day Volume": s.prev_day_volume,
+                "Prev Week Volume": s.prev_week_volume,
                 "Turnover (Cr)": s.turnover_cr,
                 "When To Enter": s.when_to_enter,
                 "When To Exit": s.when_to_exit,
@@ -654,6 +660,14 @@ with st.sidebar:
     )
     risk_per_trade_pct = st.slider("Risk per Trade (%)", min_value=0.5, max_value=5.0, step=0.25, value=float(saved_profile.risk_per_trade_pct))
     max_atr_pct = st.slider("Max Daily Volatility (ATR %)", min_value=1.5, max_value=8.0, step=0.5, value=float(saved_profile.max_atr_pct))
+    max_position_pct = st.slider(
+        "Max Allocation per Stock (%)",
+        min_value=5.0,
+        max_value=100.0,
+        step=5.0,
+        value=float(saved_profile.max_position_pct),
+        help="Caps quantity so one stock cannot use the entire Swing Capital.",
+    )
 
     all_known_sectors = sorted({s.sector for s in get_universe("Nifty 100") if s.sector})
     valid_defaults = [sec for sec in saved_profile.preferred_sectors if sec in all_known_sectors]
@@ -666,6 +680,7 @@ with st.sidebar:
         capital_inr=capital_inr,
         risk_per_trade_pct=risk_per_trade_pct,
         max_atr_pct=max_atr_pct,
+        max_position_pct=max_position_pct,
         preferred_sectors=preferred_sectors,
     )
     if st.button("💾 Save My Profile", width="stretch"):
@@ -852,6 +867,27 @@ with tab2:
     with f6:
         min_turnover = st.number_input("Min Turnover (₹ Cr)", min_value=0.0, value=5.0, step=5.0)
 
+    preset_c1, preset_c2 = st.columns(2)
+    with preset_c1:
+        near_52w_preset_only = st.checkbox(
+            "Near 52W High preset (Chartink-style)",
+            value=False,
+            help=(
+                "Within the selected distance of the 250-day high, close > ₹20 and 20 EMA, "
+                "weekly RSI < 85, weekly higher high, previous-day volume > 70,000 and "
+                "previous-week volume > 200,000."
+            ),
+        )
+    with preset_c2:
+        max_distance_52w = st.slider(
+            "Max distance below 250D high (%)",
+            min_value=0.0,
+            max_value=25.0,
+            step=1.0,
+            value=25.0,
+            disabled=not near_52w_preset_only,
+        )
+
     available_sectors = sorted({s.sector for s in stocks if s.sector})
     f_sec1, f_sec2 = st.columns([3, 1])
     with f_sec1:
@@ -870,11 +906,12 @@ with tab2:
         and s.turnover_cr >= min_turnover
         and (not sector_filter or s.sector in sector_filter)
         and (not search_q.strip() or search_q.strip().upper() in s.symbol or search_q.strip().upper() in s.name.upper())
+        and (not near_52w_preset_only or (s.near_52w_preset and s.pct_from_250d_high >= -max_distance_52w))
     ]
 
     sort_by = st.radio(
         "Sort By",
-        ["Overall Rank", "Personal Fit", "Best Setup Score", "Trend Pullback", "Momentum Breakout", "Mean Reversion", "RS 60D %"],
+        ["Overall Rank", "Personal Fit", "Best Setup Score", "Trend Pullback", "Momentum Breakout", "Mean Reversion", "RS 60D %", "Closest to 52W High"],
         horizontal=True,
     )
     sort_key_map = {
@@ -885,6 +922,7 @@ with tab2:
         "Momentum Breakout": lambda s: s.momentum_breakout_score,
         "Mean Reversion": lambda s: s.mean_reversion_score,
         "RS 60D %": lambda s: s.rs_60d_pct,
+        "Closest to 52W High": lambda s: s.pct_from_250d_high,
     }
     filtered.sort(key=sort_key_map[sort_by], reverse=True)
 
@@ -1016,8 +1054,13 @@ with tab3:
             calc_target = st.number_input("Target Price (₹)", value=max(0.1, float(active_stock.target_1)), min_value=0.1, step=1.0)
 
             risk_per_share = max(0.01, calc_entry - calc_sl)
-            max_risk_inr = current_profile.capital_inr * (current_profile.risk_per_trade_pct / 100.0)
-            suggested_qty = max(1, int(max_risk_inr // risk_per_share))
+            suggested_qty = calculate_position_size(
+                current_profile.capital_inr,
+                current_profile.risk_per_trade_pct,
+                calc_entry,
+                calc_sl,
+                current_profile.max_position_pct,
+            )
             pos_value = suggested_qty * calc_entry
             rr_calc = (calc_target - calc_entry) / risk_per_share
 
@@ -1031,9 +1074,11 @@ with tab3:
                 f"DP+Brokerage+GST ₹{cost_calc.total_charges - cost_calc.stt - cost_calc.stamp_duty:,.2f}) | "
                 f"Breakeven: ₹{cost_calc.breakeven_price:,.2f} | Net Profit at Target: ₹{cost_calc.net_pnl:,.2f}"
             )
+            if suggested_qty < 1:
+                st.warning("No quantity fits your risk budget and maximum allocation per stock.")
             b_live, b_paper = st.columns(2)
             with b_live:
-                if st.button("📌 Save Live Trade", width="stretch"):
+                if st.button("📌 Save Live Trade", width="stretch", disabled=suggested_qty < 1):
                     upsert_tracked_stock(
                         symbol=active_stock.symbol,
                         name=active_stock.name,
@@ -1051,7 +1096,7 @@ with tab3:
                     )
                     st.success(f"Saved Live trade for {active_stock.symbol}!")
             with b_paper:
-                if st.button("📝 Save Paper Trade", width="stretch"):
+                if st.button("📝 Save Paper Trade", width="stretch", disabled=suggested_qty < 1):
                     upsert_tracked_stock(
                         symbol=active_stock.symbol,
                         name=active_stock.name,
@@ -1298,6 +1343,7 @@ with tab4:
                     capital_inr=float(g_margin.cnc_balance_available),
                     risk_per_trade_pct=current_profile.risk_per_trade_pct,
                     max_atr_pct=current_profile.max_atr_pct,
+                    max_position_pct=current_profile.max_position_pct,
                     preferred_sectors=current_profile.preferred_sectors,
                 )
                 save_profile(updated_prof, user_id=CURRENT_USER_ID)

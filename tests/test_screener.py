@@ -16,7 +16,7 @@ from src.charges import calculate_groww_delivery_charges
 from src.groww_client import GrowwAuthError, GrowwClient, generate_access_token
 from src.indicators import compute_indicators
 from src.nse_universe import StockMeta, get_universe, to_yf_ticker
-from src.profiler import UserProfile, apply_personal_fit_scores, inspect_personal_interest, select_diversified_top
+from src.profiler import UserProfile, apply_personal_fit_scores, calculate_position_size, inspect_personal_interest, select_diversified_top
 from src.screener import MarketRegime, evaluate_stock
 from src.tracker_db import (
     authenticate_user,
@@ -121,7 +121,7 @@ class TestScreenerSuite(unittest.TestCase):
         scored = apply_personal_fit_scores([stock], small_cap, rec)
         self.assertFalse(scored[0].affordable)
         self.assertEqual(scored[0].suggested_qty, 0)
-        self.assertIn("OVER BUDGET", scored[0].copy_card_text)
+        self.assertIn("NO QTY FITS RISK / ALLOCATION LIMITS", scored[0].copy_card_text)
 
     def test_weekly_indicators_and_backtester(self) -> None:
         base = np.linspace(100.0, 220.0, 260)
@@ -133,6 +133,24 @@ class TestScreenerSuite(unittest.TestCase):
         summary = summarize_r_trades("Trend Pullback", trades_r)
         self.assertEqual(summary.strategy, "Trend Pullback")
         self.assertGreaterEqual(summary.trades, 0)
+
+    def test_near_52w_preset_and_position_sizing(self) -> None:
+        prices = np.linspace(100.0, 180.0, 300) + np.sin(np.linspace(0, 20 * np.pi, 300)) * 3.0
+        df = _make_ohlcv(prices)
+        meta = StockMeta("NEAR52", "NEAR52.NS", "Near High", "Information Technology")
+        stock, ind = evaluate_stock(meta, df)  # type: ignore[misc]
+        self.assertIn("Weekly_RSI_14", ind.columns)
+        self.assertGreaterEqual(stock.history_bars, 250)
+        self.assertGreater(stock.prev_day_volume, 70_000)
+        self.assertGreater(stock.prev_week_volume, 200_000)
+        self.assertTrue(stock.weekly_higher_high)
+        self.assertLess(stock.weekly_rsi_14, 85.0)
+        self.assertTrue(stock.near_52w_preset)
+
+        # Risk alone would allow 3,000 shares; 20% allocation caps it at 400.
+        self.assertEqual(calculate_position_size(200_000, 1.5, 100, 99, 20), 400)
+        # Never force one share when its risk exceeds the budget.
+        self.assertEqual(calculate_position_size(10_000, 1.0, 1_000, 800, 20), 0)
 
     def test_groww_delivery_charges(self) -> None:
         res = calculate_groww_delivery_charges(entry_price=1000.0, exit_price=1100.0, quantity=10)
@@ -273,11 +291,12 @@ class TestScreenerSuite(unittest.TestCase):
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0]["symbol"], "TCS")
 
-                prof = UserProfile(risk_tolerance="Aggressive", capital_inr=500000.0)
+                prof = UserProfile(risk_tolerance="Aggressive", capital_inr=500000.0, max_position_pct=15.0)
                 save_profile(prof)
                 loaded = load_profile()
                 self.assertEqual(loaded.risk_tolerance, "Aggressive")
                 self.assertEqual(loaded.capital_inr, 500000.0)
+                self.assertEqual(loaded.max_position_pct, 15.0)
 
                 delete_tracked_stock("TCS")
                 self.assertEqual(len(list_tracked_stocks()), 0)

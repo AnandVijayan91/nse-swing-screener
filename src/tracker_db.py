@@ -153,6 +153,11 @@ def init_db() -> None:
                 conn.execute("DROP TABLE user_profile_legacy")
         else:
             _create_user_profile_table(conn)
+        profile_cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_profile)").fetchall()}
+        if "max_position_pct" not in profile_cols:
+            conn.execute(
+                "ALTER TABLE user_profile ADD COLUMN max_position_pct REAL NOT NULL DEFAULT 20.0"
+            )
 
 
 def _create_tracked_stocks_table(conn: sqlite3.Connection) -> None:
@@ -196,6 +201,7 @@ def _create_user_profile_table(conn: sqlite3.Connection) -> None:
             capital_inr REAL NOT NULL,
             risk_per_trade_pct REAL NOT NULL,
             max_atr_pct REAL NOT NULL,
+            max_position_pct REAL NOT NULL DEFAULT 20.0,
             preferred_sectors_json TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
@@ -361,6 +367,7 @@ def load_profile(user_id: int = 1) -> UserProfile:
         capital_inr=float(row["capital_inr"]),
         risk_per_trade_pct=float(row["risk_per_trade_pct"]),
         max_atr_pct=float(row["max_atr_pct"]),
+        max_position_pct=float(row["max_position_pct"] or 20.0),
         preferred_sectors=sectors,
     )
 
@@ -373,8 +380,9 @@ def save_profile(profile: UserProfile, user_id: int = 1) -> None:
             """
             INSERT INTO user_profile (
                 user_id, risk_tolerance, holding_horizon, style_preference,
-                capital_inr, risk_per_trade_pct, max_atr_pct, preferred_sectors_json, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                capital_inr, risk_per_trade_pct, max_atr_pct, max_position_pct,
+                preferred_sectors_json, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 risk_tolerance = excluded.risk_tolerance,
                 holding_horizon = excluded.holding_horizon,
@@ -382,6 +390,7 @@ def save_profile(profile: UserProfile, user_id: int = 1) -> None:
                 capital_inr = excluded.capital_inr,
                 risk_per_trade_pct = excluded.risk_per_trade_pct,
                 max_atr_pct = excluded.max_atr_pct,
+                max_position_pct = excluded.max_position_pct,
                 preferred_sectors_json = excluded.preferred_sectors_json,
                 updated_at = excluded.updated_at
             """,
@@ -393,6 +402,7 @@ def save_profile(profile: UserProfile, user_id: int = 1) -> None:
                 profile.capital_inr,
                 profile.risk_per_trade_pct,
                 profile.max_atr_pct,
+                profile.max_position_pct,
                 json.dumps(profile.preferred_sectors),
                 now,
             ),

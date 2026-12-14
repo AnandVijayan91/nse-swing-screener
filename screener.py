@@ -111,6 +111,13 @@ class ScreenedStock:
     net_profit_t2: float = 0.0
     breakeven_price: float = 0.0
     sector_crowded: bool = False
+    weekly_rsi_14: float = 0.0
+    weekly_higher_high: bool = False
+    prev_day_volume: float = 0.0
+    prev_week_volume: float = 0.0
+    pct_from_250d_high: float = -100.0
+    history_bars: int = 0
+    near_52w_preset: bool = False
 
 
 def _extract_ticker_df(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:
@@ -349,6 +356,12 @@ def evaluate_stock(
     bb_upper = _safe_float(last["BB_Upper"], close * 1.05)
     bb_width = _safe_float(last["BB_Width_Pct"], 10.0)
     pct_52w = _safe_float(last["Pct_From_52W_High"], -15.0)
+    pct_250d = _safe_float(last.get("Pct_From_250D_High"), -100.0)
+    weekly_rsi = _safe_float(last.get("Weekly_RSI_14"), 100.0)
+    weekly_higher_high = bool(last.get("Weekly_Higher_High", False))
+    prev_day_volume = _safe_float(last.get("Prev_Day_Volume"), 0.0)
+    prev_week_volume = _safe_float(last.get("Prev_Week_Volume"), 0.0)
+    history_bars = int(_safe_float(last.get("History_Bars"), len(df)))
     contraction = _safe_float(last["Contraction_Ratio"], 0.7)
     rs_20 = _safe_float(last["RS_20D_Pct"], 0.0)
     rs_60 = _safe_float(last["RS_60D_Pct"], 0.0)
@@ -615,6 +628,17 @@ def evaluate_stock(
         f"Time stop: {time_stop_days} trading days."
     )
 
+    near_52w_preset = bool(
+        history_bars >= 250
+        and pct_250d >= -25.0
+        and close > 20.0
+        and prev_day_volume > 70_000
+        and close > ema20
+        and weekly_rsi < 85.0
+        and weekly_higher_high
+        and prev_week_volume > 200_000
+    )
+
     screened = ScreenedStock(
         symbol=meta.symbol,
         yf_ticker=meta.yf_ticker,
@@ -670,6 +694,13 @@ def evaluate_stock(
         weekly_trend=weekly_trend,
         resistance_6m=round(resistance_6m, 2),
         resistance_warning=resistance_warning,
+        weekly_rsi_14=round(weekly_rsi, 1),
+        weekly_higher_high=weekly_higher_high,
+        prev_day_volume=round(prev_day_volume, 0),
+        prev_week_volume=round(prev_week_volume, 0),
+        pct_from_250d_high=round(pct_250d, 2),
+        history_bars=history_bars,
+        near_52w_preset=near_52w_preset,
     )
     return screened, df
 
