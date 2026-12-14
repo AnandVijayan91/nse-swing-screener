@@ -17,6 +17,7 @@ import streamlit as st
 from src.alerts import dispatch_digest
 from src.backtester import backtest_stock, backtest_universe, summarize_r_trades
 from src.charges import calculate_groww_delivery_charges
+from src.events import fetch_events
 from src.fundamentals import build_decision_card, fetch_fundamentals
 from src.groww_client import GrowwAuthError, GrowwClient, GrowwHolding, GrowwMargin, generate_access_token
 from src.indicators import compute_indicators
@@ -824,6 +825,33 @@ if page == "🏠 Today":
         st.caption("No live holdings found yet. Add trades in My Trades or connect Groww there, and this safety check will become personal.")
     for warning in portfolio_summary.warnings:
         st.warning(warning)
+    st.subheader("Upcoming events")
+    st.caption("Check results dates and major warnings for your holdings and today's top ideas.")
+    if st.button("Check upcoming events", width="stretch"):
+        symbols_to_check = []
+        for position in portfolio_summary.positions:
+            if position.symbol not in symbols_to_check:
+                symbols_to_check.append(position.symbol)
+        for stock in select_diversified_top([s for s in stocks if s.affordable] or stocks, limit=3, max_per_sector=2):
+            if stock.symbol not in symbols_to_check:
+                symbols_to_check.append(stock.symbol)
+        event_results = {}
+        with st.spinner("Checking results dates and news..."):
+            for symbol in symbols_to_check[:8]:
+                try:
+                    event_results[symbol] = fetch_events(symbol)
+                except Exception:
+                    event_results[symbol] = None
+        st.session_state["today_events"] = event_results
+    today_events = st.session_state.get("today_events", {})
+    for symbol, events in today_events.items():
+        if events is None:
+            st.warning(f"{symbol}: could not check events")
+        elif events.warnings:
+            st.warning(f"**{symbol}: {events.risk_status}** — " + " • ".join(events.warnings))
+        else:
+            next_text = f" Results: {events.next_earnings_date}." if events.next_earnings_date else ""
+            st.success(f"{symbol}: no major event found.{next_text}")
     st.subheader("Top 3 ideas for you")
     st.caption("These are starting points, not orders. Open a stock to see the full decision and risks.")
     today_pool = [s for s in stocks if s.affordable] or stocks
@@ -868,13 +896,24 @@ def _render_decision_card(stock: ScreenedStock, regime_label: str = "") -> None:
                 return
     fundamental = cache[stock.symbol]
 
+    event_cache = st.session_state.setdefault("decision_events", {})
+    if stock.symbol not in event_cache:
+        with st.spinner(f"Checking results date, corporate actions, and news for {stock.symbol}..."):
+            try:
+                event_cache[stock.symbol] = fetch_events(stock.symbol)
+            except Exception:
+                event_cache[stock.symbol] = None
+    events = event_cache.get(stock.symbol)
+    event_warning = stock.earnings_warning
+    if events and events.days_to_earnings is not None and 0 <= events.days_to_earnings <= 7:
+        event_warning = f"Results in {events.days_to_earnings} days ({events.next_earnings_date})"
     technical_score = stock.overall_rank_score or stock.best_setup_score
     card = build_decision_card(
         fundamental,
         technical_score=technical_score,
         action_signal=stock.action_signal,
         avg_turnover_cr=stock.turnover_cr,
-        earnings_warning=stock.earnings_warning,
+        earnings_warning=event_warning,
         market_regime=regime_label,
     )
     action_icon = {
@@ -931,6 +970,34 @@ def _render_decision_card(stock: ScreenedStock, regime_label: str = "") -> None:
         st.markdown(f"- {reason}")
     if portfolio_summary.position_count == 0:
         st.caption("No live holdings found yet, so this uses only your money and risk settings. Add holdings in My Trades or connect Groww for a personal check.")
+    st.markdown("#### Upcoming events and news")
+    if events is None:
+        st.warning("Could not check events/news right now. Verify results and announcements before buying.")
+    else:
+        event_icon = {"Wait for results": "🔴", "Be careful": "🟡", "No major event found": "🟢"}.get(events.risk_status, "⚪")
+        st.markdown(f"**{event_icon} {events.risk_status}**")
+        if events.next_earnings_date:
+            st.write(f"Next results: **{events.next_earnings_date}** ({events.days_to_earnings} days)")
+        else:
+            st.write("Next results date: **Not available**")
+        if events.ex_dividend_date and events.days_to_ex_dividend is not None and events.days_to_ex_dividend >= 0:
+            st.write(f"Ex-dividend date: **{events.ex_dividend_date}** ({events.days_to_ex_dividend} days)")
+        for warning in events.warnings:
+            st.warning(warning)
+        if events.recent_actions:
+            with st.expander("Recent dividend / split actions"):
+                for action in events.recent_actions:
+                    st.write(f"- {action}")
+        if events.news:
+            st.markdown("**Latest headlines**")
+            for item in events.news:
+                tone_icon = {"Positive": "🟢", "Negative": "🔴", "Neutral": "⚪"}.get(item.tone, "⚪")
+                title = f"[{item.title}]({item.url})" if item.url else item.title
+                st.markdown(f"- {tone_icon} {title}" + (f" — {item.publisher}" if item.publisher else ""))
+            st.caption("Headline tone is a simple keyword check, not a full news analysis. Read important headlines before deciding.")
+        if st.button("Refresh events and news", key=f"events_refresh_{stock.symbol}"):
+            event_cache.pop(stock.symbol, None)
+            st.rerun()
     if card.vetoes:
         st.error("**Serious risks:** " + " • ".join(card.vetoes))
     if card.reasons:

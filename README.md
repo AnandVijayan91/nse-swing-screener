@@ -33,7 +33,13 @@ A simple Python + Streamlit swing-trading decision helper for common users: Toda
    - Uses open live trades from My Trades plus synced Groww holdings without double-counting the same symbol.
    - Check a Stock adds a portfolio-fit decision: Fits your portfolio / Buy fewer shares / Skip for now, adjusting quantity for cash, existing stock/sector exposure, total open risk, and high correlation with existing holdings.
 
-7. **Automated Daily Alerts (`notify.py`)**
+7. **Phase 3 Events & News**
+   - Check a Stock automatically shows next results date, ex-dividend date, recent dividend/split actions, latest headlines with a simple tone label, and a plain event-risk status.
+   - Results within seven days change the decision to Wait.
+   - Today page can check upcoming events for live holdings and the top three ideas.
+   - Event/news data is cached for 12 hours; headline tone is only a keyword check and important news should be read before deciding.
+
+8. **Automated Daily Alerts (`notify.py`)**
    - Run `python notify.py` (or schedule via Windows Task Scheduler at 3:45 PM IST) to save `data/latest_digest.txt` and dispatch urgent SL/Target alerts + Top 3 setups via Windows Toast, Telegram, or Email SMTP.
 
 ## Quick Start
