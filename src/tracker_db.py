@@ -6,7 +6,6 @@ import hashlib
 import hmac
 import json
 import os
-import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -66,8 +65,6 @@ def init_db() -> None:
                 username TEXT NOT NULL UNIQUE,
                 display_name TEXT NOT NULL,
                 password_hash TEXT NOT NULL,
-                email TEXT,
-                is_admin INTEGER NOT NULL DEFAULT 0,
                 is_guest INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             )
@@ -84,36 +81,6 @@ def init_db() -> None:
             """
         )
 
-        user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
-        if "email" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
-        if "is_admin" not in user_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL"
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS recovery_codes (
-                code_hash TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                used_at TEXT,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS password_reset_tokens (
-                token_hash TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                expires_at TEXT NOT NULL,
-                used_at TEXT,
-                created_at TEXT NOT NULL
-            )
-            """
-        )
-
         # Ensure id=1 default local user exists for CLI / legacy local data
         has_user_1 = conn.execute("SELECT 1 FROM users WHERE id = 1").fetchone()
         if not has_user_1:
@@ -124,13 +91,6 @@ def init_db() -> None:
                 VALUES (1, 'local', 'Local Trader', ?, 0, ?)
                 """,
                 (_hash_password(secrets.token_hex(16)), now),
-            )
-
-        admin_username = os.getenv("ADMIN_USERNAME", "").strip().lower()
-        if admin_username:
-            conn.execute(
-                "UPDATE users SET is_admin = 1 WHERE username = ? AND is_guest = 0",
-                (admin_username,),
             )
 
         # Migrate legacy tracked_stocks if it lacks user_id
@@ -249,19 +209,10 @@ def _create_user_profile_table(conn: sqlite3.Connection) -> None:
     )
 
 
-def normalize_email(email: str) -> str:
-    return (email or "").strip().lower()
-
-
-def is_valid_email(email: str) -> bool:
-    return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalize_email(email)))
-
-
 def register_user(
     username: str,
     password: str,
     display_name: str = "",
-    email: str = "",
 ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
     """Create a new tester/user account with salted PBKDF2 password hashing."""
     init_db()
@@ -272,9 +223,6 @@ def register_user(
         return False, "Username 'local' is reserved.", None
     if len(password) < 6:
         return False, "Password must be at least 6 characters.", None
-    clean_email = normalize_email(email)
-    if clean_email and not is_valid_email(clean_email):
-        return False, "Enter a valid recovery email address.", None
 
     clean_display = display_name.strip() or clean_user
     now = datetime.now().isoformat(timespec="seconds")
@@ -284,27 +232,15 @@ def register_user(
         existing = conn.execute("SELECT id FROM users WHERE username = ?", (clean_user,)).fetchone()
         if existing:
             return False, f"Username '{clean_user}' is already taken.", None
-        if clean_email and conn.execute(
-            "SELECT id FROM users WHERE email = ?", (clean_email,)
-        ).fetchone():
-            return False, "That recovery email is already used by another account.", None
         cur = conn.execute(
             """
-            INSERT INTO users
-                (username, display_name, password_hash, email, is_admin, is_guest, created_at)
-            VALUES (?, ?, ?, ?, ?, 0, ?)
+            INSERT INTO users (username, display_name, password_hash, is_guest, created_at)
+            VALUES (?, ?, ?, 0, ?)
             """,
-            (
-                clean_user,
-                clean_display,
-                pw_hash,
-                clean_email or None,
-                1 if clean_user == os.getenv("ADMIN_USERNAME", "").strip().lower() else 0,
-                now,
-            ),
+            (clean_user, clean_display, pw_hash, now),
         )
         user_row = conn.execute(
-            "SELECT id, username, display_name, email, is_admin, is_guest, created_at FROM users WHERE id = ?",
+            "SELECT id, username, display_name, is_guest, created_at FROM users WHERE id = ?",
             (cur.lastrowid,),
         ).fetchone()
     return True, "Account created!", dict(user_row) if user_row else None
@@ -324,8 +260,6 @@ def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
         "id": int(row["id"]),
         "username": row["username"],
         "display_name": row["display_name"],
-        "email": row["email"] or "",
-        "is_admin": bool(row["is_admin"]),
         "is_guest": bool(row["is_guest"]),
         "created_at": row["created_at"],
     }
@@ -346,7 +280,7 @@ def create_guest_user() -> Dict[str, Any]:
             (guest_name, f"Guest ({guest_name[-4:].upper()})", pw_hash, now),
         )
         user_row = conn.execute(
-            "SELECT id, username, display_name, email, is_admin, is_guest, created_at FROM users WHERE id = ?",
+            "SELECT id, username, display_name, is_guest, created_at FROM users WHERE id = ?",
             (cur.lastrowid,),
         ).fetchone()
     return dict(user_row)
@@ -388,7 +322,7 @@ def get_user_by_session_token(raw_token: str) -> Optional[Dict[str, Any]]:
     with _get_conn() as conn:
         row = conn.execute(
             """
-            SELECT u.id, u.username, u.display_name, u.email, u.is_admin, u.is_guest, u.created_at
+            SELECT u.id, u.username, u.display_name, u.is_guest, u.created_at
             FROM user_sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ? AND s.expires_at > ?
@@ -401,8 +335,6 @@ def get_user_by_session_token(raw_token: str) -> Optional[Dict[str, Any]]:
         "id": int(row["id"]),
         "username": row["username"],
         "display_name": row["display_name"],
-        "email": row["email"] or "",
-        "is_admin": bool(row["is_admin"]),
         "is_guest": bool(row["is_guest"]),
         "created_at": row["created_at"],
     }
@@ -416,297 +348,6 @@ def revoke_session_token(raw_token: str) -> None:
     token_hash = _hash_session_token(raw_token.strip())
     with _get_conn() as conn:
         conn.execute("DELETE FROM user_sessions WHERE token_hash = ?", (token_hash,))
-
-
-def set_recovery_email(user_id: int, email: str, current_password: str) -> Tuple[bool, str]:
-    """Set/change recovery email after verifying the current password."""
-    init_db()
-    clean_email = normalize_email(email)
-    if not is_valid_email(clean_email):
-        return False, "Enter a valid recovery email address."
-    with _get_conn() as conn:
-        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
-        if not row or row["is_guest"] or not _verify_password(current_password, row["password_hash"]):
-            return False, "Current password is incorrect."
-        duplicate = conn.execute(
-            "SELECT id FROM users WHERE email = ? AND id != ?", (clean_email, int(user_id))
-        ).fetchone()
-        if duplicate:
-            return False, "That recovery email is already used by another account."
-        conn.execute("UPDATE users SET email = ? WHERE id = ?", (clean_email, int(user_id)))
-    return True, "Recovery email saved."
-
-
-def create_password_reset_token(
-    username_or_email: str, ttl_minutes: int = 30
-) -> Optional[Tuple[str, str]]:
-    """Create a single-use reset token and return (recovery_email, raw_token).
-
-    Returns None for unknown/guest/no-email accounts so callers can show the
-    same generic response without revealing whether an account exists.
-    """
-    init_db()
-    identifier = (username_or_email or "").strip().lower()
-    if not identifier:
-        return None
-    now = datetime.now()
-    raw_token = secrets.token_urlsafe(32)
-    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-    expires = (now + timedelta(minutes=ttl_minutes)).isoformat(timespec="seconds")
-    with _get_conn() as conn:
-        row = conn.execute(
-            """
-            SELECT id, email FROM users
-            WHERE (username = ? OR email = ?) AND is_guest = 0 AND email IS NOT NULL
-            """,
-            (identifier, identifier),
-        ).fetchone()
-        if not row:
-            return None
-        # Basic rate limit: at most 3 unused tokens created in the last hour.
-        recent = conn.execute(
-            """
-            SELECT COUNT(*) AS n FROM password_reset_tokens
-            WHERE user_id = ? AND created_at > ?
-            """,
-            (int(row["id"]), (now - timedelta(hours=1)).isoformat(timespec="seconds")),
-        ).fetchone()["n"]
-        if recent >= 3:
-            return None
-        conn.execute(
-            "DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL",
-            (int(row["id"]),),
-        )
-        conn.execute(
-            """
-            INSERT INTO password_reset_tokens
-                (token_hash, user_id, expires_at, used_at, created_at)
-            VALUES (?, ?, ?, NULL, ?)
-            """,
-            (token_hash, int(row["id"]), expires, now.isoformat(timespec="seconds")),
-        )
-    return str(row["email"]), raw_token
-
-
-def reset_password_with_token(raw_token: str, new_password: str) -> Tuple[bool, str]:
-    """Reset a password with a valid token and revoke all existing sessions."""
-    init_db()
-    if len(new_password) < 6:
-        return False, "Password must be at least 6 characters."
-    token = (raw_token or "").strip()
-    if not token:
-        return False, "Enter the reset token from your email."
-    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    now_iso = datetime.now().isoformat(timespec="seconds")
-    with _get_conn() as conn:
-        row = conn.execute(
-            """
-            SELECT user_id FROM password_reset_tokens
-            WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
-            """,
-            (token_hash, now_iso),
-        ).fetchone()
-        if not row:
-            return False, "Reset token is invalid or expired. Request a new one."
-        user_id = int(row["user_id"])
-        conn.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
-            (_hash_password(new_password), user_id),
-        )
-        conn.execute(
-            "UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ?",
-            (now_iso, token_hash),
-        )
-        conn.execute("DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL", (user_id,))
-        conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
-    return True, "Password reset successfully. Sign in with your new password."
-
-
-_RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
-
-def _normalize_recovery_code(code: str) -> str:
-    return re.sub(r"[^A-Z0-9]", "", (code or "").upper())
-
-
-def _hash_recovery_code(code: str) -> str:
-    return hashlib.sha256(_normalize_recovery_code(code).encode("utf-8")).hexdigest()
-
-
-def generate_recovery_codes(
-    user_id: int, current_password: str, count: int = 8
-) -> Tuple[bool, str, List[str]]:
-    """Replace unused recovery codes after verifying the current password."""
-    init_db()
-    codes = []
-    for _ in range(max(1, min(count, 12))):
-        raw = "".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(12))
-        codes.append(f"{raw[:4]}-{raw[4:8]}-{raw[8:]}")
-    now = datetime.now().isoformat(timespec="seconds")
-    with _get_conn() as conn:
-        row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
-        if not row or row["is_guest"] or not _verify_password(current_password, row["password_hash"]):
-            return False, "Current password is incorrect.", []
-        conn.execute(
-            "DELETE FROM recovery_codes WHERE user_id = ? AND used_at IS NULL",
-            (int(user_id),),
-        )
-        conn.executemany(
-            "INSERT INTO recovery_codes (code_hash, user_id, used_at, created_at) VALUES (?, ?, NULL, ?)",
-            [(_hash_recovery_code(code), int(user_id), now) for code in codes],
-        )
-    return True, "Save these recovery codes now. They will not be shown again.", codes
-
-
-def count_recovery_codes(user_id: int) -> int:
-    init_db()
-    with _get_conn() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ? AND used_at IS NULL",
-            (int(user_id),),
-        ).fetchone()
-    return int(row["n"])
-
-
-def _set_password_and_revoke(conn: sqlite3.Connection, user_id: int, new_password: str) -> None:
-    conn.execute(
-        "UPDATE users SET password_hash = ? WHERE id = ?",
-        (_hash_password(new_password), int(user_id)),
-    )
-    conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (int(user_id),))
-    conn.execute(
-        "DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL",
-        (int(user_id),),
-    )
-
-
-def reset_password_with_recovery_code(
-    username: str, recovery_code: str, new_password: str
-) -> Tuple[bool, str]:
-    """Reset a password using one single-use recovery code."""
-    init_db()
-    if len(new_password) < 6:
-        return False, "Password must be at least 6 characters."
-    clean_user = (username or "").strip().lower()
-    code_hash = _hash_recovery_code(recovery_code)
-    now_iso = datetime.now().isoformat(timespec="seconds")
-    with _get_conn() as conn:
-        row = conn.execute(
-            """
-            SELECT u.id AS user_id
-            FROM users u
-            JOIN recovery_codes r ON r.user_id = u.id
-            WHERE u.username = ? AND u.is_guest = 0
-              AND r.code_hash = ? AND r.used_at IS NULL
-            """,
-            (clean_user, code_hash),
-        ).fetchone()
-        if not row:
-            return False, "Username or recovery code is invalid."
-        user_id = int(row["user_id"])
-        conn.execute(
-            "UPDATE recovery_codes SET used_at = ? WHERE code_hash = ?",
-            (now_iso, code_hash),
-        )
-        _set_password_and_revoke(conn, user_id, new_password)
-    return True, "Password reset successfully. Sign in with your new password."
-
-
-def list_users_for_admin(admin_user_id: int) -> List[Dict[str, Any]]:
-    """List non-guest users, but only for an admin account."""
-    init_db()
-    with _get_conn() as conn:
-        admin = conn.execute(
-            "SELECT is_admin FROM users WHERE id = ? AND is_guest = 0",
-            (int(admin_user_id),),
-        ).fetchone()
-        if not admin or not admin["is_admin"]:
-            return []
-        rows = conn.execute(
-            """
-            SELECT id, username, display_name, email, is_admin, created_at
-            FROM users WHERE is_guest = 0 ORDER BY username
-            """
-        ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def admin_reset_password(
-    admin_user_id: int, target_username: str, new_password: str
-) -> Tuple[bool, str]:
-    """Reset another user's password; caller must be an admin."""
-    init_db()
-    if len(new_password) < 6:
-        return False, "Password must be at least 6 characters."
-    clean_user = (target_username or "").strip().lower()
-    with _get_conn() as conn:
-        admin = conn.execute(
-            "SELECT is_admin FROM users WHERE id = ? AND is_guest = 0",
-            (int(admin_user_id),),
-        ).fetchone()
-        if not admin or not admin["is_admin"]:
-            return False, "Admin access required."
-        target = conn.execute(
-            "SELECT id FROM users WHERE username = ? AND is_guest = 0",
-            (clean_user,),
-        ).fetchone()
-        if not target:
-            return False, "User not found."
-        _set_password_and_revoke(conn, int(target["id"]), new_password)
-    return True, f"Password reset for {clean_user}. Existing sessions were revoked."
-
-
-def server_admin_reset_password(target_username: str, new_password: str) -> Tuple[bool, str]:
-    """Reset a password from the server CLI, where shell access is the authority."""
-    init_db()
-    if len(new_password) < 6:
-        return False, "Password must be at least 6 characters."
-    clean_user = (target_username or "").strip().lower()
-    with _get_conn() as conn:
-        target = conn.execute(
-            "SELECT id FROM users WHERE username = ? AND is_guest = 0",
-            (clean_user,),
-        ).fetchone()
-        if not target:
-            return False, "User not found."
-        _set_password_and_revoke(conn, int(target["id"]), new_password)
-    return True, f"Password reset for {clean_user}. Existing sessions were revoked."
-
-
-def reset_admin_password_with_bootstrap_token(
-    username: str, bootstrap_token: str, new_password: str
-) -> Tuple[bool, str]:
-    """Reset ADMIN_USERNAME using ADMIN_RESET_TOKEN from deployment secrets.
-
-    This is for a locked-out admin on hosts without shell access. The token
-    should be long/random and removed or rotated immediately after use.
-    """
-    init_db()
-    if len(new_password) < 6:
-        return False, "Password must be at least 6 characters."
-    admin_username = os.getenv("ADMIN_USERNAME", "").strip().lower()
-    expected_token = os.getenv("ADMIN_RESET_TOKEN", "").strip()
-    clean_user = (username or "").strip().lower()
-    supplied_token = (bootstrap_token or "").strip()
-    if (
-        not admin_username
-        or len(expected_token) < 16
-        or clean_user != admin_username
-        or not hmac.compare_digest(supplied_token, expected_token)
-    ):
-        return False, "Admin reset token is invalid or not configured."
-    with _get_conn() as conn:
-        target = conn.execute(
-            "SELECT id FROM users WHERE username = ? AND is_guest = 0",
-            (clean_user,),
-        ).fetchone()
-        if not target:
-            return False, "Admin user not found."
-        conn.execute("UPDATE users SET is_admin = 1 WHERE id = ?", (int(target["id"]),))
-        _set_password_and_revoke(conn, int(target["id"]), new_password)
-    return True, (
-        "Admin password reset successfully. Remove or rotate ADMIN_RESET_TOKEN now."
-    )
 
 
 def load_profile(user_id: int = 1) -> UserProfile:
