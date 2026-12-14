@@ -16,6 +16,7 @@ import pandas as pd
 import yfinance as yf
 
 from src.indicators import compute_indicators
+from src.nse_bhavcopy import apply_bhavcopy_to_frame, fetch_latest_bhavcopy
 from src.nse_universe import StockMeta, build_sector_lookup, strip_exchange_suffix, to_yf_ticker
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -119,6 +120,7 @@ class ScreenedStock:
     history_bars: int = 0
     near_52w_preset: bool = False
     price_date: str = ""
+    data_source: str = "Yahoo Finance"
 
 
 def _extract_ticker_df(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:
@@ -340,6 +342,18 @@ def download_ohlcv_batch(
 
         if period == "1y":
             _save_ohlcv_cache(cache)
+
+    # Official NSE EOD overlay for every equity. Yahoo remains the historical
+    # source, but the latest bar is aligned to NSE bhavcopy when published.
+    snapshot = fetch_latest_bhavcopy(force_refresh=force_refresh)
+    if snapshot:
+        for ticker in list(frames):
+            if ticker == "^NSEI":
+                continue
+            aligned, applied = apply_bhavcopy_to_frame(strip_exchange_suffix(ticker), frames[ticker], snapshot)
+            if applied:
+                aligned.attrs["data_source"] = f"NSE bhavcopy {snapshot.trade_date.isoformat()} + Yahoo history"
+                frames[ticker] = aligned
 
     bench_df = frames.pop("^NSEI", pd.DataFrame())
     bench_close = bench_df["Close"].astype(float) if not bench_df.empty else pd.Series(dtype=float)
@@ -681,6 +695,7 @@ def evaluate_stock(
         sector=meta.sector,
         close=round(close, 2),
         price_date=str(df.index[-1].date()) if hasattr(df.index[-1], "date") else str(df.index[-1]),
+        data_source=str(raw_df.attrs.get("data_source", "Yahoo Finance")),
         change_1d_pct=round(_safe_float(last["Ret_1D_Pct"]), 2),
         ret_5d_pct=round(_safe_float(last["Ret_5D_Pct"]), 2),
         ret_20d_pct=round(_safe_float(last["Ret_20D_Pct"]), 2),

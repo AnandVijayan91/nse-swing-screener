@@ -2,6 +2,14 @@
 
 A simple Python + Streamlit swing-trading decision helper for common users: Today, Find Stocks, Check a Stock, My Trades, and More. It is also a screener built specifically for **Indian NSE stocks (Nifty 50, Nifty 100, Nifty 500, all regular EQ-series mainboard equity, and custom symbols)** powered by Yahoo Finance (`yfinance`), with a **Personal Interest & Style Inspector**, **SQLite Watchlist/Trade Journal**, and **Groww Account Sync**.
 
+## Price-data accuracy
+
+- Historical daily bars come from Yahoo Finance, but every equity's latest published end-of-day bar is aligned to the **official NSE bhavcopy** (`sec_bhavdata_full_DDMMYYYY.csv`) for Open, High, Low, Close, and Volume.
+- Yahoo's adjusted history is scaled to the official close so split/dividend-adjusted returns are preserved while the displayed latest close matches NSE.
+- If Yahoo publishes volume before Close, the incomplete bar is repaired instead of silently showing the previous day.
+- Check a Stock shows the price date and source. Today shows how many scanned stocks are aligned to NSE bhavcopy and how many are on the latest date.
+- During market hours, before that day's bhavcopy is published, prices remain Yahoo-delayed and should be verified in the broker before placing an order.
+
 ## Features
 
 1. **Personal Fit & Strategy Advisor**

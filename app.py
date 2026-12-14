@@ -715,6 +715,10 @@ elif auto_refresh and st.session_state.get("market_regime"):
     if age_sec > 900:
         should_auto_scan = True
 
+DATA_SCHEMA_VERSION = "nse-bhavcopy-v1"
+if st.session_state.get("data_schema_version") != DATA_SCHEMA_VERSION:
+    should_auto_scan = True
+    st.session_state["data_schema_version"] = DATA_SCHEMA_VERSION
 if scan_clicked or should_auto_scan:
     _perform_scan(universe_choice, custom_tickers, user_id=CURRENT_USER_ID, force_refresh=scan_clicked)
 
@@ -876,6 +880,11 @@ if page == "🏠 Today":
             st.session_state["check_symbol"] = stock.symbol
             st.session_state["pending_page"] = "📊 Check a Stock"
             st.rerun()
+    if stocks:
+        latest_price_date = max(getattr(stock, "price_date", "") for stock in stocks)
+        official_count = sum(getattr(stock, "data_source", "").startswith("NSE bhavcopy") for stock in stocks)
+        current_count = sum(getattr(stock, "price_date", "") == latest_price_date for stock in stocks)
+        st.caption(f"Price data: {latest_price_date} • {official_count}/{len(stocks)} aligned to official NSE bhavcopy • {current_count}/{len(stocks)} on latest date")
     st.caption("Settings are in the top-left ☰ menu. You normally do not need to change them every day.")
 
 
@@ -1314,7 +1323,7 @@ elif page == "📊 Check a Stock":
         rs_tone = "pos" if active_stock.rs_60d_pct >= 0 else "neg"
         _render_kpi_grid(
             [
-                ("Close", f"₹{active_stock.close:,.2f}", f"{active_stock.change_1d_pct:+.2f}% • {active_stock.price_date}", chg_tone),
+                ("Close", f"₹{active_stock.close:,.2f}", f"{active_stock.change_1d_pct:+.2f}% • {getattr(active_stock, "price_date", "date unavailable")} • {getattr(active_stock, "data_source", "Yahoo Finance")}", chg_tone),
                 ("Suitability for you", f"{active_stock.personal_fit_score}/100", f"Rank #{active_stock.rank}", ""),
                 ("Current pattern", active_stock.best_setup, f"Score {active_stock.best_setup_score}", ""),
                 ("Weekly trend", active_stock.weekly_trend, f"RSI {active_stock.rsi_14}", ""),
