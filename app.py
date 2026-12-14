@@ -20,6 +20,7 @@ from src.charges import calculate_groww_delivery_charges
 from src.fundamentals import build_decision_card, fetch_fundamentals
 from src.groww_client import GrowwAuthError, GrowwClient, GrowwHolding, GrowwMargin, generate_access_token
 from src.indicators import compute_indicators
+from src.portfolio import PortfolioPosition, assess_candidate, average_correlation, summarize_portfolio
 from src.nse_universe import StockMeta, build_sector_lookup, get_universe, strip_exchange_suffix, to_yf_ticker
 from src.profiler import (
     UserProfile,
@@ -735,6 +736,46 @@ attach_earnings_warnings(stocks, max_checks=8)
 refresh_copy_cards(stocks, current_profile.capital_inr)
 stocks_by_symbol: Dict[str, ScreenedStock] = {s.symbol: s for s in stocks}
 
+# --- PHASE 2: PORTFOLIO RISK ---
+portfolio_positions = []
+tracked_live_symbols = set()
+for row in tracked_rows:
+    if row.get("status") == "Open" and row.get("trade_mode", "Live") == "Live" and int(row.get("quantity") or 0) > 0:
+        symbol = row["symbol"]
+        tracked_live_symbols.add(symbol)
+        current = stocks_by_symbol[symbol].close if symbol in stocks_by_symbol else float(row.get("entry_price") or 0)
+        portfolio_positions.append(PortfolioPosition(
+            symbol=symbol,
+            sector=row.get("sector") or (stocks_by_symbol[symbol].sector if symbol in stocks_by_symbol else "Other"),
+            quantity=int(row.get("quantity") or 0),
+            entry_price=float(row.get("entry_price") or 0),
+            current_price=current,
+            stop_loss=float(row.get("stop_loss") or 0),
+            source="My Trades",
+        ))
+sector_lookup = build_sector_lookup()
+for holding in groww_holdings:
+    if holding.symbol in tracked_live_symbols or holding.quantity <= 0:
+        continue
+    current = stocks_by_symbol[holding.symbol].close if holding.symbol in stocks_by_symbol else holding.average_price
+    tracked_stop = next((float(r.get("stop_loss") or 0) for r in tracked_rows if r.get("symbol") == holding.symbol), 0.0)
+    portfolio_positions.append(PortfolioPosition(
+        symbol=holding.symbol,
+        sector=sector_lookup.get(holding.symbol, "Other"),
+        quantity=int(holding.quantity),
+        entry_price=float(holding.average_price or 0),
+        current_price=float(current or 0),
+        stop_loss=tracked_stop,
+        source="Groww",
+    ))
+groww_margin = st.session_state.get("groww_margin")
+portfolio_summary = summarize_portfolio(
+    portfolio_positions,
+    capital=current_profile.capital_inr,
+    risk_per_trade_pct=current_profile.risk_per_trade_pct,
+    cash_available=(groww_margin.cnc_balance_available if groww_margin and groww_margin.cnc_balance_available > 0 else None),
+)
+
 # --- SIMPLE MAIN NAVIGATION ---
 st.title("📈 Swing Helper")
 st.caption("Simple stock decisions: what looks good, what to avoid, and how much risk to take.")
@@ -771,6 +812,18 @@ if page == "🏠 Today":
             st.session_state["check_symbol"] = strip_exchange_suffix(quick_symbol)
             st.session_state["pending_page"] = "📊 Check a Stock"
             st.rerun()
+    st.subheader("Your money safety")
+    safety_icon = {"Safe": "🟢", "Be careful": "🟡", "Too risky": "🔴"}.get(portfolio_summary.safety_status, "⚪")
+    st.markdown(f"### {safety_icon} {portfolio_summary.safety_status}")
+    money1, money2, money3, money4 = st.columns(4)
+    money1.metric("Money invested", f"₹{portfolio_summary.invested_value:,.0f}")
+    money2.metric("Cash available", f"₹{portfolio_summary.cash_available:,.0f}")
+    money3.metric("Total planned loss", f"₹{portfolio_summary.open_risk:,.0f}", f"Safe limit ₹{portfolio_summary.max_total_risk:,.0f}")
+    money4.metric("Biggest sector", portfolio_summary.largest_sector or "None", f"{portfolio_summary.largest_sector_pct:.0f}% of swing money")
+    if portfolio_summary.position_count == 0:
+        st.caption("No live holdings found yet. Add trades in My Trades or connect Groww there, and this safety check will become personal.")
+    for warning in portfolio_summary.warnings:
+        st.warning(warning)
     st.subheader("Top 3 ideas for you")
     st.caption("These are starting points, not orders. Open a stock to see the full decision and risks.")
     today_pool = [s for s in stocks if s.affordable] or stocks
@@ -860,6 +913,24 @@ def _render_decision_card(stock: ScreenedStock, regime_label: str = "") -> None:
     plan3.metric("First target", f"₹{stock.target_1:,.0f}")
     plan4.metric("Quantity", f"{stock.suggested_qty} shares")
     st.caption(f"Maximum planned loss: ₹{stock.max_risk_inr:,.0f}. Do not chase above the buy area.")
+    correlation = average_correlation(stock.symbol, portfolio_summary.positions, indicator_frames)
+    portfolio_fit = assess_candidate(
+        portfolio_summary,
+        symbol=stock.symbol,
+        sector=stock.sector,
+        entry_price=max(stock.entry_price, stock.entry_zone_high),
+        stop_loss=stock.stop_loss,
+        normal_quantity=stock.suggested_qty,
+        max_position_pct=current_profile.max_position_pct,
+        correlation=correlation,
+    )
+    st.markdown("#### Does it fit your portfolio?")
+    fit_icon = {"Fits your portfolio": "🟢", "Buy fewer shares": "🟡", "Skip for now": "🔴"}.get(portfolio_fit.status, "⚪")
+    st.markdown(f"**{fit_icon} {portfolio_fit.status}** — safer quantity: **{portfolio_fit.safer_quantity} shares** (normal: {portfolio_fit.normal_quantity})")
+    for reason in portfolio_fit.reasons:
+        st.markdown(f"- {reason}")
+    if portfolio_summary.position_count == 0:
+        st.caption("No live holdings found yet, so this uses only your money and risk settings. Add holdings in My Trades or connect Groww for a personal check.")
     if card.vetoes:
         st.error("**Serious risks:** " + " • ".join(card.vetoes))
     if card.reasons:

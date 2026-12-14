@@ -28,7 +28,12 @@ A simple Python + Streamlit swing-trading decision helper for common users: Toda
    - Combines fundamentals with technical score, liquidity, earnings-event risk, and market regime into **BUY CANDIDATE / WATCH / WAIT / AVOID**, with hard vetoes and data-confidence shown.
    - Fundamentals are fetched per selected stock from Yahoo Finance and cached for seven days; missing data lowers confidence rather than being guessed.
 
-6. **Automated Daily Alerts (`notify.py`)**
+6. **Phase 2 Portfolio Risk**
+   - Today page shows money invested, cash available, total planned loss versus a safe limit, biggest sector exposure, and a Safe / Be careful / Too risky status.
+   - Uses open live trades from My Trades plus synced Groww holdings without double-counting the same symbol.
+   - Check a Stock adds a portfolio-fit decision: Fits your portfolio / Buy fewer shares / Skip for now, adjusting quantity for cash, existing stock/sector exposure, total open risk, and high correlation with existing holdings.
+
+7. **Automated Daily Alerts (`notify.py`)**
    - Run `python notify.py` (or schedule via Windows Task Scheduler at 3:45 PM IST) to save `data/latest_digest.txt` and dispatch urgent SL/Target alerts + Top 3 setups via Windows Toast, Telegram, or Email SMTP.
 
 ## Quick Start
