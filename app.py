@@ -738,6 +738,10 @@ stocks_by_symbol: Dict[str, ScreenedStock] = {s.symbol: s for s in stocks}
 # --- SIMPLE MAIN NAVIGATION ---
 st.title("📈 Swing Helper")
 st.caption("Simple stock decisions: what looks good, what to avoid, and how much risk to take.")
+# Apply navigation requested by buttons before the menu widget is created.
+# Streamlit forbids changing a widget's session-state value after creation.
+if "pending_page" in st.session_state:
+    st.session_state["page"] = st.session_state.pop("pending_page")
 if "page" not in st.session_state:
     st.session_state["page"] = "🏠 Today"
 page = st.radio(
@@ -765,7 +769,7 @@ if page == "🏠 Today":
         st.write("")
         if st.button("Check →", type="primary", width="stretch", disabled=not quick_symbol.strip()):
             st.session_state["check_symbol"] = strip_exchange_suffix(quick_symbol)
-            st.session_state["page"] = "📊 Check a Stock"
+            st.session_state["pending_page"] = "📊 Check a Stock"
             st.rerun()
     st.subheader("Top 3 ideas for you")
     st.caption("These are starting points, not orders. Open a stock to see the full decision and risks.")
@@ -789,7 +793,7 @@ if page == "🏠 Today":
         )
         if st.button(f"Check {stock.symbol} in detail", key=f"today_check_{stock.symbol}", width="stretch"):
             st.session_state["check_symbol"] = stock.symbol
-            st.session_state["page"] = "📊 Check a Stock"
+            st.session_state["pending_page"] = "📊 Check a Stock"
             st.rerun()
     st.caption("Settings are in the top-left ☰ menu. You normally do not need to change them every day.")
 
