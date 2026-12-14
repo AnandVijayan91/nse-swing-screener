@@ -1314,7 +1314,7 @@ elif page == "📊 Check a Stock":
         rs_tone = "pos" if active_stock.rs_60d_pct >= 0 else "neg"
         _render_kpi_grid(
             [
-                ("Close", f"₹{active_stock.close:,.2f}", f"{active_stock.change_1d_pct:+.2f}% today", chg_tone),
+                ("Close", f"₹{active_stock.close:,.2f}", f"{active_stock.change_1d_pct:+.2f}% • {active_stock.price_date}", chg_tone),
                 ("Suitability for you", f"{active_stock.personal_fit_score}/100", f"Rank #{active_stock.rank}", ""),
                 ("Current pattern", active_stock.best_setup, f"Score {active_stock.best_setup_score}", ""),
                 ("Weekly trend", active_stock.weekly_trend, f"RSI {active_stock.rsi_14}", ""),
