@@ -64,6 +64,7 @@ class BacktestTrade:
     holding_days: int = 0
     t1_hit: bool = False
     time_stop_days: int = 21
+    initial_stop_loss: float = 0.0
 
 
 @dataclass
@@ -230,7 +231,7 @@ def run_portfolio_backtest(
                 entry_date=str(day.date()), entry_price=round(entry, 2),
                 stop_loss=stock.stop_loss, target_1=round(entry + 2.0 * risk, 2),
                 target_2=round(entry + 3.0 * risk, 2), quantity=qty,
-                remaining_quantity=qty, time_stop_days=stock.time_stop_days,
+                remaining_quantity=qty, time_stop_days=stock.time_stop_days, initial_stop_loss=stock.stop_loss,
             )
             cash -= entry * qty
             positions[stock.symbol] = {"trade": trade, "initial_stop": stock.stop_loss, "cash_credit": 0.0}
