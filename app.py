@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import os
+from dataclasses import fields as dataclass_fields
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
@@ -316,6 +317,53 @@ def _try_auto_sync_groww(user_id: int) -> None:
 _try_auto_sync_groww(CURRENT_USER_ID)
 
 
+PROFILE_DEFAULTS = {
+    "risk_tolerance": "Moderate",
+    "holding_horizon": "1-3 Weeks",
+    "style_preference": "High Win-Rate",
+    "capital_inr": 200000.0,
+    "risk_per_trade_pct": 1.5,
+    "max_atr_pct": 4.5,
+    "max_position_pct": 20.0,
+    "max_holding_days": 180,
+    "allow_holding_extension": True,
+    "annual_target_pct": 11.0,
+    "inflation_pct": 6.17,
+    "fd_rate_pct": 6.25,
+    "tax_rate_pct": 20.0,
+    "preferred_sectors": [],
+}
+
+
+def _profile_value(profile, name):
+    """Read profile fields safely during Streamlit hot-reload transitions.
+
+    Streamlit Cloud can briefly run new app.py code with an older cached
+    UserProfile class/object.  Defaults keep Phase 4 settings usable until
+    the app is rebooted and all modules reload together.
+    """
+    value = getattr(profile, name, PROFILE_DEFAULTS.get(name))
+    return PROFILE_DEFAULTS.get(name) if value is None else value
+
+
+def _make_profile(**values):
+    """Create UserProfile using only fields supported by the loaded class."""
+    try:
+        supported = {field.name for field in dataclass_fields(UserProfile)}
+    except Exception:
+        supported = set(values)
+    profile = UserProfile(**{key: value for key, value in values.items() if key in supported})
+    # Attach newer fields even if an older cached dataclass does not declare
+    # them, so the rest of this run can use one consistent profile object.
+    for key, value in values.items():
+        if key not in supported:
+            try:
+                setattr(profile, key, value)
+            except Exception:
+                pass
+    return profile
+
+
 def _parse_trade_date(value: str) -> date:
     try:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00")).date()
@@ -335,9 +383,9 @@ def _holding_plan_for_stock(stock: ScreenedStock, profile: UserProfile, regime_l
         above_sma50=stock.above_sma50,
         above_sma200=stock.above_sma200,
         regime_label=regime_label,
-        preferred_horizon=profile.holding_horizon,
-        max_holding_days=profile.max_holding_days,
-        allow_extension=profile.allow_holding_extension,
+        preferred_horizon=_profile_value(profile, "holding_horizon"),
+        max_holding_days=_profile_value(profile, "max_holding_days"),
+        allow_extension=_profile_value(profile, "allow_holding_extension"),
     )
 
 
@@ -742,17 +790,17 @@ with st.sidebar:
     holding_horizon = st.selectbox(
         "How long do you prefer to hold?",
         PREFERRED_HORIZONS,
-        index=PREFERRED_HORIZONS.index(saved_profile.holding_horizon) if saved_profile.holding_horizon in PREFERRED_HORIZONS else 1,
+        index=PREFERRED_HORIZONS.index(_profile_value(saved_profile, "holding_horizon")) if _profile_value(saved_profile, "holding_horizon") in PREFERRED_HORIZONS else 1,
     )
     max_holding_label = st.selectbox(
         "Maximum time you are willing to hold one stock",
         list(MAX_HOLDING_OPTIONS.keys()),
-        index=list(MAX_HOLDING_OPTIONS.values()).index(saved_profile.max_holding_days) if saved_profile.max_holding_days in MAX_HOLDING_OPTIONS.values() else 2,
+        index=list(MAX_HOLDING_OPTIONS.values()).index(_profile_value(saved_profile, "max_holding_days")) if _profile_value(saved_profile, "max_holding_days") in MAX_HOLDING_OPTIONS.values() else 2,
         help="If a stock realistically needs longer than this to reach Target 1, Swing Helper will mark it unsuitable for your profile.",
     )
     allow_holding_extension = st.checkbox(
         "Allow extension after review",
-        value=bool(saved_profile.allow_holding_extension),
+        value=bool(_profile_value(saved_profile, "allow_holding_extension")),
         help="Extension is never automatic. It requires a fresh review of trend, fundamentals, events, and remaining return.",
     )
     style_preference = st.selectbox(
@@ -778,16 +826,16 @@ with st.sidebar:
     )
 
     st.subheader("Annual goal")
-    annual_target_pct = st.slider("Annual return target after charges/tax (%)", 6.0, 20.0, float(saved_profile.annual_target_pct), 0.5)
-    inflation_pct = st.number_input("Inflation benchmark (%)", min_value=0.0, max_value=20.0, value=float(saved_profile.inflation_pct), step=0.01)
-    fd_rate_pct = st.number_input("Bank FD benchmark (%)", min_value=0.0, max_value=20.0, value=float(saved_profile.fd_rate_pct), step=0.01)
-    tax_rate_pct = st.number_input("Estimated tax on profit (%)", min_value=0.0, max_value=60.0, value=float(saved_profile.tax_rate_pct), step=1.0, help="Estimate only. Set this for your account/residency situation; it is not tax advice.")
+    annual_target_pct = st.slider("Annual return target after charges/tax (%)", 6.0, 20.0, float(_profile_value(saved_profile, "annual_target_pct")), 0.5)
+    inflation_pct = st.number_input("Inflation benchmark (%)", min_value=0.0, max_value=20.0, value=float(_profile_value(saved_profile, "inflation_pct")), step=0.01)
+    fd_rate_pct = st.number_input("Bank FD benchmark (%)", min_value=0.0, max_value=20.0, value=float(_profile_value(saved_profile, "fd_rate_pct")), step=0.01)
+    tax_rate_pct = st.number_input("Estimated tax on profit (%)", min_value=0.0, max_value=60.0, value=float(_profile_value(saved_profile, "tax_rate_pct")), step=1.0, help="Estimate only. Set this for your account/residency situation; it is not tax advice.")
 
     all_known_sectors = sorted({s.sector for s in get_universe("Nifty 100") if s.sector})
     valid_defaults = [sec for sec in saved_profile.preferred_sectors if sec in all_known_sectors]
     preferred_sectors = st.multiselect("Favourite sectors (optional)", options=all_known_sectors, default=valid_defaults)
 
-    current_profile = UserProfile(
+    current_profile = _make_profile(
         risk_tolerance=risk_tolerance,
         holding_horizon=holding_horizon,
         style_preference=style_preference,
@@ -908,10 +956,10 @@ benchmark = benchmark_summary(
     capital=current_profile.capital_inr,
     realised_pnl=realised_pnl,
     unrealised_net_pnl=unrealised_net_pnl,
-    inflation_pct=current_profile.inflation_pct,
-    fd_rate_pct=current_profile.fd_rate_pct,
-    annual_target_pct=current_profile.annual_target_pct,
-    tax_rate_pct=current_profile.tax_rate_pct,
+    inflation_pct=_profile_value(current_profile, "inflation_pct"),
+    fd_rate_pct=_profile_value(current_profile, "fd_rate_pct"),
+    annual_target_pct=_profile_value(current_profile, "annual_target_pct"),
+    tax_rate_pct=_profile_value(current_profile, "tax_rate_pct"),
     elapsed_days=elapsed_days,
 )
 trade_assessments: List[dict] = []
@@ -933,9 +981,9 @@ for row in tracked_rows:
         target_price=float(row.get("target_price") or (live_stock.target_1 if live_stock else 0)),
         quantity=int(row.get("quantity") or 0),
         days_held=(date.today() - _parse_trade_date(row.get("created_at", ""))).days,
-        max_holding_days=current_profile.max_holding_days,
+        max_holding_days=_profile_value(current_profile, "max_holding_days"),
         expected_target_days=expected_days,
-        allow_extension=current_profile.allow_holding_extension,
+        allow_extension=_profile_value(current_profile, "allow_holding_extension"),
         above_ema20=live_stock.above_ema20 if live_stock else False,
         above_sma50=live_stock.above_sma50 if live_stock else False,
         rsi_14=live_stock.rsi_14 if live_stock else 50.0,
@@ -1898,20 +1946,20 @@ elif page == "💼 My Trades":
                 ]
             )
             if g_margin.cnc_balance_available > 0 and st.button("💰 Use Groww CNC Balance as My Swing Capital"):
-                updated_prof = UserProfile(
+                updated_prof = _make_profile(
                     risk_tolerance=current_profile.risk_tolerance,
-                    holding_horizon=current_profile.holding_horizon,
+                    holding_horizon=_profile_value(current_profile, "holding_horizon"),
                     style_preference=current_profile.style_preference,
                     capital_inr=float(g_margin.cnc_balance_available),
                     risk_per_trade_pct=current_profile.risk_per_trade_pct,
                     max_atr_pct=current_profile.max_atr_pct,
                     max_position_pct=current_profile.max_position_pct,
-                    max_holding_days=current_profile.max_holding_days,
-                    allow_holding_extension=current_profile.allow_holding_extension,
-                    annual_target_pct=current_profile.annual_target_pct,
-                    inflation_pct=current_profile.inflation_pct,
-                    fd_rate_pct=current_profile.fd_rate_pct,
-                    tax_rate_pct=current_profile.tax_rate_pct,
+                    max_holding_days=_profile_value(current_profile, "max_holding_days"),
+                    allow_holding_extension=_profile_value(current_profile, "allow_holding_extension"),
+                    annual_target_pct=_profile_value(current_profile, "annual_target_pct"),
+                    inflation_pct=_profile_value(current_profile, "inflation_pct"),
+                    fd_rate_pct=_profile_value(current_profile, "fd_rate_pct"),
+                    tax_rate_pct=_profile_value(current_profile, "tax_rate_pct"),
                     preferred_sectors=current_profile.preferred_sectors,
                 )
                 save_profile(updated_prof, user_id=CURRENT_USER_ID)
