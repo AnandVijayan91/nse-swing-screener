@@ -671,10 +671,23 @@ def evaluate_stock(
         )
         invalidation_rule = f"Exit immediately if daily close breaks below ₹{stop_loss:,.2f}."
 
+    # Entry zones must always be displayed low-to-high.  Some watchlist
+    # formulas anchor the low side to EMA/BB and the high side to close,
+    # which can invert when price is below the anchor.
+    entry_low, entry_high = sorted((float(entry_low), float(entry_high)))
+    if entry_high <= entry_low:
+        entry_high = round(entry_low * 1.001, 2)
+
+    # Resistance before Target 1 contradicts an immediate-entry signal.
+    if resistance_warning and action_signal == "ENTER NOW":
+        action_signal = "WATCHLIST"
+        order_type = "Wait for resistance break or dip"
+        when_to_enter += " Do not enter immediately: overhead resistance sits before Target 1."
+
     when_to_exit = (
         f"Hard GTT SL ₹{stop_loss:,.2f} (-{risk_pct:.1f}%). "
         f"T1 ₹{target_1:,.2f} (+{t1_pct:.1f}%) | T2 ₹{target_2:,.2f} (+{t2_pct:.1f}%). "
-        f"Time stop: {time_stop_days} trading days."
+        "Use the holding-period plan time stop shown for your profile."
     )
 
     near_52w_preset = bool(

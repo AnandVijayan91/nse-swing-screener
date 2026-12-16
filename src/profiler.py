@@ -12,6 +12,7 @@ from typing import Dict, List, Optional
 
 from src.charges import calculate_groww_delivery_charges
 from src.screener import MarketRegime, ScreenedStock
+from src.trade_manager import estimate_holding_plan, horizon_max_days
 
 
 @dataclass
@@ -200,6 +201,7 @@ def apply_personal_fit_scores(
     stocks: List[ScreenedStock],
     profile: UserProfile,
     recommendation: StyleRecommendation,
+    regime_label: str = "",
 ) -> List[ScreenedStock]:
     """Score every screened stock (0-100) for personal fit and sort or annotate."""
     preferred_set = {s.lower() for s in profile.preferred_sectors}
@@ -215,6 +217,50 @@ def apply_personal_fit_scores(
         # Blend 55% stock's best technical setup + 45% affinity-weighted setup
         fit = 0.55 * s.best_setup_score + 0.45 * weighted_setup
         notes: List[str] = []
+
+        # One consistency layer for every screen: valid entry zone, one
+        # holding-period plan, and no ENTER NOW when profile/risk gates fail.
+        low, high = sorted((float(s.entry_zone_low or s.entry_price), float(s.entry_zone_high or s.entry_price)))
+        if high <= low:
+            high = round(low * 1.001, 2)
+        s.entry_zone_low, s.entry_zone_high = round(low, 2), round(high, 2)
+        holding_plan = estimate_holding_plan(
+            entry_price=max(s.entry_price, s.entry_zone_high),
+            target_1=s.target_1,
+            target_2=s.target_2,
+            atr_pct=s.atr_pct,
+            setup_type=s.best_setup,
+            setup_score=s.best_setup_score,
+            rs_60d_pct=s.rs_60d_pct,
+            above_sma50=s.above_sma50,
+            above_sma200=s.above_sma200,
+            regime_label=regime_label,
+            preferred_horizon=getattr(profile, "holding_horizon", "1-3 Weeks"),
+            max_holding_days=getattr(profile, "max_holding_days", 180),
+            allow_extension=getattr(profile, "allow_holding_extension", True),
+        )
+        s.holding_window = f"Target 1: {holding_plan.target_1_text}"
+        s.time_stop_days = holding_plan.time_stop_days
+        s.when_to_exit = (
+            f"Hard GTT SL ₹{s.stop_loss:,.2f} (-{s.risk_pct:.1f}%). "
+            f"T1 ₹{s.target_1:,.2f} (+{s.target_1_pct:.1f}%, estimated {holding_plan.target_1_text}) | "
+            f"T2 ₹{s.target_2:,.2f} (+{s.target_2_pct:.1f}%, estimated {holding_plan.target_2_text}). "
+            f"Time stop: review/reduce/exit by calendar day {holding_plan.time_stop_days} if Target 1 progress is not satisfactory."
+        )
+        preferred_max = horizon_max_days(getattr(profile, "holding_horizon", "1-3 Weeks"))
+        if holding_plan.target_1_high_days > preferred_max:
+            fit -= 8.0
+            notes.append(f"Target 1 estimate ({holding_plan.target_1_text}) is longer than your preferred holding period")
+        if not holding_plan.fits_profile:
+            fit -= 25.0
+            notes.append("Holding-period estimate does not fit your maximum holding period")
+        if s.resistance_warning:
+            fit -= 12.0
+            notes.append("Resistance sits before Target 1")
+        if s.action_signal == "WATCHLIST":
+            fit -= 6.0
+        elif s.action_signal in {"BUY ON DIP", "WAIT FOR BREAKOUT"}:
+            fit -= 3.0
 
         if s.best_setup == rec_strategy:
             fit += 10.0
@@ -247,9 +293,6 @@ def apply_personal_fit_scores(
         # Reward/Risk bonus
         if s.reward_risk >= 2.0:
             fit += 4.0
-
-        s.personal_fit_score = round(max(0.0, min(100.0, fit)), 1)
-        s.fit_notes = notes or ["Balanced fit across your criteria"]
 
         # Position sizing from capital, risk %, and max allocation per stock.
         # Size at the top of the entry zone so buying there does not silently
@@ -290,6 +333,33 @@ def apply_personal_fit_scores(
             s.net_profit_t2 = cost_t2.net_pnl
             s.breakeven_price = cost_t1.breakeven_price
 
+        downgrade_reasons = []
+        if s.resistance_warning:
+            downgrade_reasons.append("resistance before Target 1")
+        if s.suggested_qty < 1:
+            downgrade_reasons.append("no quantity fits risk/allocation limits")
+            fit -= 20.0
+        if s.atr_pct > profile.max_atr_pct:
+            downgrade_reasons.append("volatility above your limit")
+        if s.reward_risk < 1.8:
+            downgrade_reasons.append("reward-to-risk below 1.8")
+            fit -= 10.0
+        if not holding_plan.fits_profile:
+            downgrade_reasons.append("holding period exceeds your maximum")
+        if s.action_signal == "ENTER NOW" and downgrade_reasons:
+            s.action_signal = "WATCHLIST"
+            s.order_type = "Wait — profile/risk gate not passed"
+            notes.append("Downgraded from ENTER NOW: " + ", ".join(downgrade_reasons))
+
+        # Avoid saturated 100 scores: 98 is reserved for an immediate,
+        # resistance-free entry that fits the preferred holding period.
+        fit_cap = 98.0 if (
+            s.action_signal == "ENTER NOW"
+            and not s.resistance_warning
+            and holding_plan.target_1_high_days <= preferred_max
+            and s.suggested_qty > 0
+        ) else 94.0
+        s.personal_fit_score = round(max(0.0, min(fit_cap, fit)), 1)
         s.fit_notes = notes or ["Balanced fit across your criteria"]
 
         # Overall automated swing rank score
@@ -298,7 +368,7 @@ def apply_personal_fit_scores(
         weekly_bonus = 2.5 if s.weekly_trend == "Bullish" else (-3.0 if s.weekly_trend == "Bearish" else 0.0)
         budget_penalty = 0.0 if s.affordable else -20.0
         overall = 0.50 * s.personal_fit_score + 0.40 * s.best_setup_score + action_bonus + liq_bonus + weekly_bonus + budget_penalty
-        s.overall_rank_score = round(max(0.0, min(100.0, overall)), 1)
+        s.overall_rank_score = round(max(0.0, min(98.0, overall)), 1)
 
     stocks.sort(key=lambda x: (x.overall_rank_score, x.personal_fit_score, x.best_setup_score), reverse=True)
     refresh_copy_cards(stocks, profile.capital_inr)
@@ -365,6 +435,6 @@ def refresh_copy_cards(stocks: List[ScreenedStock], capital_inr: float) -> None:
             f"STOP LOSS (GTT): ₹{s.stop_loss:,.2f} (-{s.risk_pct:.2f}%)\n"
             f"TARGET 1 (Book 50%): ₹{s.target_1:,.2f} (+{s.target_1_pct:.2f}% | Net +₹{s.net_profit_t1:,.2f})\n"
             f"TARGET 2 (Final Exit): ₹{s.target_2:,.2f} (+{s.target_2_pct:.2f}% | Net +₹{s.net_profit_t2:,.2f})\n"
-            f"EXIT & TRAIL: {s.trailing_stop_rule} Time stop: {s.time_stop_days} trading days.\n"
+            f"EXIT & TRAIL: {s.trailing_stop_rule} Time stop: calendar day {s.time_stop_days}.\n"
             f"INVALIDATION: {s.invalidation_rule}{warn_line}"
         )

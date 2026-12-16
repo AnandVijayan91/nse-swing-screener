@@ -371,3 +371,38 @@ RELIANCE,Duplicate Limited,EQ,29-NOV-1995,10,1,INE002A01018,10
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContradictionFixTests(unittest.TestCase):
+    def test_profiler_unifies_holding_plan_and_downgrades_resistance_entry(self):
+        from src.screener import ScreenedStock
+        stock = ScreenedStock(
+            symbol="TEST", yf_ticker="TEST.NS", name="Test", sector="Other",
+            close=100, price_date="2026-12-16", data_source="test", change_1d_pct=0, ret_5d_pct=0, ret_20d_pct=0, ret_60d_pct=0, rs_20d_pct=0, rsi_14=55, adx_14=25, atr_14=2.5, rel_volume=1, pct_from_52w_high=-5, bb_width_pct=5, contraction_ratio=.8, above_ema20=True,
+            best_setup="Trend Pullback", best_setup_score=100,
+            trend_pullback_score=100, momentum_breakout_score=80, mean_reversion_score=50,
+            entry_price=100, entry_zone_low=105, entry_zone_high=99,
+            stop_loss=95, target_1=110, target_2=115, risk_pct=5,
+            reward_risk=2, target_1_pct=10, target_2_pct=15,
+            atr_pct=2.5, rs_60d_pct=5, above_sma50=True, above_sma200=True,
+            action_signal="ENTER NOW", resistance_warning="Resistance before T1",
+            turnover_cr=50, weekly_trend="Bullish",
+        )
+        profile = UserProfile()
+        rec = inspect_personal_interest(profile, [stock])
+        scored = apply_personal_fit_scores([stock], profile, rec, regime_label="Bullish Uptrend")[0]
+        self.assertLess(scored.entry_zone_low, scored.entry_zone_high)
+        self.assertEqual(scored.action_signal, "WATCHLIST")
+        self.assertTrue(scored.holding_window.startswith("Target 1:"))
+        self.assertIn("calendar day", scored.when_to_exit)
+        self.assertLessEqual(scored.personal_fit_score, 94)
+
+    def test_decision_score_capped_when_vetoed(self):
+        from src.fundamentals import FundamentalSnapshot, build_decision_card
+        fundamental = FundamentalSnapshot(
+            symbol="TEST", fundamental_score=90, confidence_pct=100,
+            vetoes=["Operating cash flow is negative relative to profit"],
+        )
+        card = build_decision_card(fundamental, 95, "ENTER NOW", 50)
+        self.assertEqual(card.action, "AVOID")
+        self.assertLessEqual(card.decision_score, 49)

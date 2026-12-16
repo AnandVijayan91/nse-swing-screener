@@ -375,6 +375,13 @@ def build_decision_card(
     if action_signal and action == "BUY CANDIDATE" and "ENTER" not in action_signal.upper():
         action = "WATCH"
         reasons.append(f"Technical action is {action_signal}, not an immediate entry")
+
+    # The headline score must not contradict the final action.  A vetoed
+    # stock cannot display a 90+ decision score beside AVOID.
+    score_cap = {"AVOID": 49.0, "WAIT": 69.0, "WATCH": 74.0}.get(action)
+    if score_cap is not None and decision > score_cap:
+        decision = score_cap
+        reasons.append(f"Decision score capped at {score_cap:.0f} because the final action is {action}")
     reasons.extend(fundamental.strengths[:3])
     reasons.extend(fundamental.concerns[:3])
     return DecisionCard(

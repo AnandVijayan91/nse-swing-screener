@@ -737,6 +737,8 @@ def _perform_scan(universe_choice: str, custom_raw: str, user_id: int, force_ref
     st.session_state["last_scan_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     st.session_state["scan_universe_count"] = len(universe)
     st.session_state["scan_result_count"] = len(results)
+    result_symbols = {stock.symbol for stock in results}
+    st.session_state["scan_missing_symbols"] = [item.symbol for item in universe if item.symbol not in result_symbols]
 
 
 # --- SIDEBAR: USER + UNIVERSE + PERSONAL PROFILE ---
@@ -865,7 +867,7 @@ elif auto_refresh and st.session_state.get("market_regime"):
     if age_sec > 900:
         should_auto_scan = True
 
-DATA_SCHEMA_VERSION = "nse-bhavcopy-v2"
+DATA_SCHEMA_VERSION = "consistency-v3"
 if st.session_state.get("data_schema_version") != DATA_SCHEMA_VERSION:
     should_auto_scan = True
     st.session_state["data_schema_version"] = DATA_SCHEMA_VERSION
@@ -893,7 +895,7 @@ recommendation = inspect_personal_interest(
     held_symbols=held_symbols,
     regime=regime,
 )
-stocks = apply_personal_fit_scores(stocks, current_profile, recommendation)
+stocks = apply_personal_fit_scores(stocks, current_profile, recommendation, regime_label=regime.regime_label if regime else "")
 attach_earnings_warnings(stocks, max_checks=8)
 refresh_copy_cards(stocks, current_profile.capital_inr)
 stocks_by_symbol: Dict[str, ScreenedStock] = {s.symbol: s for s in stocks}
@@ -1103,6 +1105,12 @@ if page == "🏠 Today":
         official_count = sum(getattr(stock, "data_source", "").startswith("NSE bhavcopy") for stock in stocks)
         current_count = sum(getattr(stock, "price_date", "") == latest_price_date for stock in stocks)
         st.caption(f"Price data: {latest_price_date} • {official_count}/{len(stocks)} aligned to official NSE bhavcopy • {current_count}/{len(stocks)} on latest date")
+        missing_symbols = st.session_state.get("scan_missing_symbols", [])
+        universe_count = st.session_state.get("scan_universe_count", len(stocks))
+        if missing_symbols:
+            preview = ", ".join(missing_symbols[:12])
+            more = f" and {len(missing_symbols) - 12} more" if len(missing_symbols) > 12 else ""
+            st.warning(f"Data missing for {len(missing_symbols)} of {universe_count} scanned stocks: {preview}{more}. They were excluded, not scored as zero.")
     st.caption("Settings are in the top-left ☰ menu. You normally do not need to change them every day.")
 
 
@@ -1534,7 +1542,7 @@ elif page == "📊 Check a Stock":
                 ev = evaluate_stock(meta, raw_frames[yf_t], bench_close=bench_close)
                 if ev:
                     active_stock, active_df = ev
-                    active_stock = apply_personal_fit_scores([active_stock], current_profile, recommendation)[0]
+                    active_stock = apply_personal_fit_scores([active_stock], current_profile, recommendation, regime_label=regime.regime_label if regime else "")[0]
 
     if active_stock and active_df is not None:
         chg_tone = "pos" if active_stock.change_1d_pct >= 0 else "neg"
@@ -2090,7 +2098,7 @@ elif page == "💼 My Trades":
                 sym = strip_exchange_suffix(yf_t)
                 ev = evaluate_stock(StockMeta(sym, yf_t, sym, sec_lookup.get(sym, "Other")), rdf, bench_close=bench_close)
                 if ev:
-                    g_live_map[sym] = apply_personal_fit_scores([ev[0]], current_profile, recommendation)[0]
+                    g_live_map[sym] = apply_personal_fit_scores([ev[0]], current_profile, recommendation, regime_label=regime.regime_label if regime else "")[0]
 
         g_rows = []
         for h in synced_holdings:
