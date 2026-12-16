@@ -346,6 +346,34 @@ def apply_personal_fit_scores(
             fit -= 10.0
         if not holding_plan.fits_profile:
             downgrade_reasons.append("holding period exceeds your maximum")
+        # Strategy v2 quality gates, added after exact-pick backtesting showed
+        # early Trend Pullback entries and weak-regime trades were the main drag.
+        regime = (regime_label or "").lower()
+        if s.best_setup in {"Trend Pullback", "Momentum Breakout"} and ("bearish" in regime or "cautious" in regime):
+            downgrade_reasons.append("Strategy v2 blocks trend/breakout entries in cautious/bearish market")
+        if s.best_setup == "Trend Pullback":
+            if s.best_setup_score < 80:
+                downgrade_reasons.append("Strategy v2 Trend Pullback score below 80")
+            if not (s.above_ema20 and s.above_sma50 and s.above_sma200):
+                downgrade_reasons.append("Strategy v2 requires price above 20 EMA, 50 SMA, and 200 SMA")
+            if s.weekly_trend != "Bullish":
+                downgrade_reasons.append("Strategy v2 requires bullish weekly trend")
+            if s.rs_60d_pct <= 0:
+                downgrade_reasons.append("Strategy v2 requires positive 60-day relative strength")
+            if s.rel_volume < 0.8:
+                downgrade_reasons.append("Strategy v2 requires relative volume at least 0.8x")
+            if s.adx_14 < 18:
+                downgrade_reasons.append("Strategy v2 requires ADX at least 18")
+        elif s.best_setup == "Momentum Breakout":
+            if s.best_setup_score < 80:
+                downgrade_reasons.append("Strategy v2 Momentum Breakout score below 80")
+            if s.rs_20d_pct <= 0 or s.rel_volume < 1.1 or s.weekly_trend == "Bearish":
+                downgrade_reasons.append("Strategy v2 breakout needs positive RS, volume confirmation, and non-bearish weekly trend")
+        elif s.best_setup == "Mean Reversion":
+            if s.best_setup_score < 80 or s.rsi_14 > 38 or not s.above_sma200:
+                downgrade_reasons.append("Strategy v2 Mean Reversion needs score 80+, RSI 38 or below, and price above 200 SMA")
+        if s.turnover_cr < 10:
+            downgrade_reasons.append("Strategy v2 requires turnover of at least ₹10 crore")
         if s.action_signal == "ENTER NOW" and downgrade_reasons:
             s.action_signal = "WATCHLIST"
             s.order_type = "Wait — profile/risk gate not passed"
@@ -367,7 +395,9 @@ def apply_personal_fit_scores(
         liq_bonus = 3.0 if s.turnover_cr >= 25.0 else (1.0 if s.turnover_cr >= 5.0 else -5.0)
         weekly_bonus = 2.5 if s.weekly_trend == "Bullish" else (-3.0 if s.weekly_trend == "Bearish" else 0.0)
         budget_penalty = 0.0 if s.affordable else -20.0
-        overall = 0.50 * s.personal_fit_score + 0.40 * s.best_setup_score + action_bonus + liq_bonus + weekly_bonus + budget_penalty
+        setup_bonus = {"Mean Reversion": 4.0, "Momentum Breakout": 2.0}.get(s.best_setup, 0.0)
+        rs_bonus = max(-3.0, min(3.0, s.rs_60d_pct / 10.0))
+        overall = 0.50 * s.personal_fit_score + 0.40 * s.best_setup_score + action_bonus + liq_bonus + weekly_bonus + budget_penalty + setup_bonus + rs_bonus
         s.overall_rank_score = round(max(0.0, min(98.0, overall)), 1)
 
     stocks.sort(key=lambda x: (x.overall_rank_score, x.personal_fit_score, x.best_setup_score), reverse=True)

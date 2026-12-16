@@ -396,6 +396,11 @@ class ContradictionFixTests(unittest.TestCase):
         self.assertTrue(scored.holding_window.startswith("Target 1:"))
         self.assertIn("calendar day", scored.when_to_exit)
         self.assertLessEqual(scored.personal_fit_score, 94)
+        scored.action_signal = "ENTER NOW"
+        scored.resistance_warning = ""
+        scored = apply_personal_fit_scores([scored], profile, rec, regime_label="Cautious / Bearish")[0]
+        self.assertEqual(scored.action_signal, "WATCHLIST")
+        self.assertTrue(any("Strategy v2" in note for note in scored.fit_notes))
 
     def test_decision_score_capped_when_vetoed(self):
         from src.fundamentals import FundamentalSnapshot, build_decision_card

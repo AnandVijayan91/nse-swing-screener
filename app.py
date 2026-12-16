@@ -868,7 +868,7 @@ elif auto_refresh and st.session_state.get("market_regime"):
     if age_sec > 900:
         should_auto_scan = True
 
-DATA_SCHEMA_VERSION = "consistency-v3"
+DATA_SCHEMA_VERSION = "strategy-v2"
 if st.session_state.get("data_schema_version") != DATA_SCHEMA_VERSION:
     should_auto_scan = True
     st.session_state["data_schema_version"] = DATA_SCHEMA_VERSION
@@ -1348,7 +1348,7 @@ if page == "⚙️ More":
     else:
         st.warning("No stocks loaded yet. Click 'Scan Now' in the sidebar.")
 
-    with st.expander("🧪 Exact-pick portfolio backtest (5 years, Nifty 100)", expanded=False):
+    with st.expander("🧪 Exact-pick portfolio backtest — Strategy v2 (5 years, Nifty 100)", expanded=False):
         st.caption("Tests the app's actual top ENTER NOW picks with next-day entry inside the entry zone, cash/position/sector/total-risk limits, gap-through-stop exits, slippage, Groww charges, and estimated tax. Point-in-time fundamentals/events are excluded to avoid look-ahead bias. This can take a few minutes.")
         if st.button("Run exact-pick portfolio backtest", key="run_exact_portfolio_backtest"):
             with st.spinner("Downloading 5 years of data and simulating daily portfolio decisions..."):

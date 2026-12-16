@@ -69,7 +69,7 @@ def summarize_portfolio(
         sectors[p.sector or "Other"] = sectors.get(p.sector or "Other", 0.0) + p.current_value
     largest_sector, largest_value = max(sectors.items(), key=lambda x: x[1], default=("", 0.0))
     largest_pct = largest_value / capital * 100 if capital else 0.0
-    max_total_risk_pct = min(8.0, max(4.0, risk_per_trade_pct * 4.0))
+    max_total_risk_pct = min(6.0, max(3.0, risk_per_trade_pct * 3.0))
     max_total_risk = capital * max_total_risk_pct / 100.0
 
     warnings: List[str] = []

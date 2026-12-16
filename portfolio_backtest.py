@@ -30,10 +30,10 @@ from src.screener import MarketRegime, ScreenedStock, evaluate_indicator_frame
 @dataclass
 class PortfolioBacktestConfig:
     initial_capital: float = 200000.0
-    max_positions: int = 5
-    max_new_positions_per_day: int = 3
-    max_sector_pct: float = 35.0
-    max_total_risk_pct: float = 6.0
+    max_positions: int = 4
+    max_new_positions_per_day: int = 2
+    max_sector_pct: float = 30.0
+    max_total_risk_pct: float = 4.5
     slippage_pct: float = 0.10
     tax_rate_pct: float = 20.0
     inflation_pct: float = 6.17
@@ -184,6 +184,8 @@ def run_portfolio_backtest(
     trades: List[BacktestTrade] = []
     equity_curve: List[dict] = []
     skipped: Dict[str, int] = {}
+    cooldown_until: Dict[str, pd.Timestamp] = {}
+    consecutive_losses: Dict[str, int] = {}
     slip = config.slippage_pct / 100.0
 
     def skip(reason: str) -> None:
@@ -202,6 +204,8 @@ def run_portfolio_backtest(
                 skip("missing entry-day data"); continue
             if stock.symbol in positions:
                 skip("already held"); continue
+            if cooldown_until.get(stock.symbol, day) > day:
+                skip("Strategy v2 cooldown after losses"); continue
             if len(positions) >= config.max_positions:
                 skip("maximum positions"); continue
             row = frame.loc[day]
@@ -264,6 +268,12 @@ def run_portfolio_backtest(
             if position.get("cash_credit"):
                 cash += position["cash_credit"]; position["cash_credit"] = 0.0
             if trade.remaining_quantity <= 0:
+                if trade.net_pnl < 0:
+                    consecutive_losses[symbol] = consecutive_losses.get(symbol, 0) + 1
+                    cooldown_days = 60 if consecutive_losses[symbol] >= 2 else 10
+                    cooldown_until[symbol] = day + pd.Timedelta(days=cooldown_days)
+                else:
+                    consecutive_losses[symbol] = 0
                 del positions[symbol]
 
         equity = cash + sum(p["trade"].remaining_quantity * float(frames[s].loc[day, "Close"]) for s, p in positions.items() if day in frames[s].index)
