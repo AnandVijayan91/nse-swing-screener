@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import html
 import os
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -37,6 +37,15 @@ from src.screener import (
     download_ohlcv_batch,
     evaluate_stock,
     run_screener,
+)
+from src.trade_manager import (
+    MAX_HOLDING_OPTIONS,
+    PREFERRED_HORIZONS,
+    annualised_return_pct,
+    assess_open_trade,
+    benchmark_summary,
+    checkpoint_dates,
+    estimate_holding_plan,
 )
 from src.tracker_db import (
     authenticate_user,
@@ -305,6 +314,76 @@ def _try_auto_sync_groww(user_id: int) -> None:
 
 
 _try_auto_sync_groww(CURRENT_USER_ID)
+
+
+def _parse_trade_date(value: str) -> date:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).date()
+    except Exception:
+        return date.today()
+
+
+def _holding_plan_for_stock(stock: ScreenedStock, profile: UserProfile, regime_label: str = ""):
+    return estimate_holding_plan(
+        entry_price=max(stock.entry_price, stock.entry_zone_high),
+        target_1=stock.target_1,
+        target_2=stock.target_2,
+        atr_pct=stock.atr_pct,
+        setup_type=stock.best_setup,
+        setup_score=stock.best_setup_score,
+        rs_60d_pct=stock.rs_60d_pct,
+        above_sma50=stock.above_sma50,
+        above_sma200=stock.above_sma200,
+        regime_label=regime_label,
+        preferred_horizon=profile.holding_horizon,
+        max_holding_days=profile.max_holding_days,
+        allow_extension=profile.allow_holding_extension,
+    )
+
+
+def _render_benchmark(summary) -> None:
+    st.subheader("Are you beating inflation and FD?")
+    b1, b2, b3, b4 = st.columns(4)
+    b1.metric("Net profit so far", f"₹{summary.net_pnl:,.0f}", f"{summary.net_return_pct:+.2f}% of capital")
+    b2.metric("Inflation hurdle / year", f"₹{summary.inflation_amount:,.0f}")
+    b3.metric("FD hurdle / year", f"₹{summary.fd_amount:,.0f}")
+    b4.metric("Your annual target", f"₹{summary.target_amount:,.0f}")
+    pace = f" Annualised pace: {summary.annualised_return_pct:+.2f}%." if summary.annualised_return_pct is not None else ""
+    st.info(f"**{summary.verdict}.**{pace} Estimated tax included: ₹{summary.estimated_tax:,.0f}.")
+    st.caption("Benchmark uses realised profit plus open-position profit after estimated selling charges, then estimated tax. Short periods are not judged as a full year.")
+
+
+def _render_trade_assessments(assessments: List[dict], title: str = "Trade Manager — what to do with open trades") -> None:
+    st.subheader(title)
+    if not assessments:
+        st.caption("No open tracked trades yet. Add a holding in My Trades and Swing Helper will show Hold / Reduce / Exit actions here.")
+        return
+    for item in assessments:
+        assessment = item["assessment"]
+        icon = {
+            "Exit": "🔴", "Review urgently": "🟠", "Reduce": "🟡",
+            "Book partial profit": "🟢", "Move stop loss": "🟢", "Hold": "🔵",
+        }.get(assessment.action, "⚪")
+        r_text = f"{assessment.r_multiple:+.2f}R" if assessment.r_multiple is not None else "R unknown"
+        st.markdown(
+            f"### {icon} {item['symbol']} — {assessment.action}"
+        )
+        st.write(
+            f"**Status:** {assessment.status} • **Held:** {assessment.days_held} days • "
+            f"**Net P&L:** ₹{assessment.net_pnl:,.0f} ({assessment.pnl_pct:+.2f}%, {r_text}) • "
+            f"**Current:** ₹{item['current_price']:,.2f}"
+        )
+        details = []
+        if assessment.distance_to_stop_pct is not None:
+            details.append(f"Stop loss is {assessment.distance_to_stop_pct:.1f}% below current price")
+        if assessment.distance_to_target_pct is not None:
+            details.append(f"Target is {assessment.distance_to_target_pct:.1f}% above current price")
+        if assessment.trailing_stop:
+            details.append(f"Suggested trailing stop: ₹{assessment.trailing_stop:,.2f}")
+        if details:
+            st.caption(" • ".join(details))
+        for reason in assessment.reasons:
+            st.markdown(f"- {reason}")
 
 
 def _stocks_to_df(stocks: List[ScreenedStock]) -> pd.DataFrame:
@@ -661,9 +740,20 @@ with st.sidebar:
         value=saved_profile.risk_tolerance,
     )
     holding_horizon = st.selectbox(
-        "How long do you usually hold?",
-        ["3-7 Days", "1-3 Weeks", "3-8 Weeks"],
-        index=["3-7 Days", "1-3 Weeks", "3-8 Weeks"].index(saved_profile.holding_horizon),
+        "How long do you prefer to hold?",
+        PREFERRED_HORIZONS,
+        index=PREFERRED_HORIZONS.index(saved_profile.holding_horizon) if saved_profile.holding_horizon in PREFERRED_HORIZONS else 1,
+    )
+    max_holding_label = st.selectbox(
+        "Maximum time you are willing to hold one stock",
+        list(MAX_HOLDING_OPTIONS.keys()),
+        index=list(MAX_HOLDING_OPTIONS.values()).index(saved_profile.max_holding_days) if saved_profile.max_holding_days in MAX_HOLDING_OPTIONS.values() else 2,
+        help="If a stock realistically needs longer than this to reach Target 1, Swing Helper will mark it unsuitable for your profile.",
+    )
+    allow_holding_extension = st.checkbox(
+        "Allow extension after review",
+        value=bool(saved_profile.allow_holding_extension),
+        help="Extension is never automatic. It requires a fresh review of trend, fundamentals, events, and remaining return.",
     )
     style_preference = st.selectbox(
         "What style suits you?",
@@ -687,6 +777,12 @@ with st.sidebar:
         help="Caps quantity so one stock cannot use the entire Swing Capital.",
     )
 
+    st.subheader("Annual goal")
+    annual_target_pct = st.slider("Annual return target after charges/tax (%)", 6.0, 20.0, float(saved_profile.annual_target_pct), 0.5)
+    inflation_pct = st.number_input("Inflation benchmark (%)", min_value=0.0, max_value=20.0, value=float(saved_profile.inflation_pct), step=0.01)
+    fd_rate_pct = st.number_input("Bank FD benchmark (%)", min_value=0.0, max_value=20.0, value=float(saved_profile.fd_rate_pct), step=0.01)
+    tax_rate_pct = st.number_input("Estimated tax on profit (%)", min_value=0.0, max_value=60.0, value=float(saved_profile.tax_rate_pct), step=1.0, help="Estimate only. Set this for your account/residency situation; it is not tax advice.")
+
     all_known_sectors = sorted({s.sector for s in get_universe("Nifty 100") if s.sector})
     valid_defaults = [sec for sec in saved_profile.preferred_sectors if sec in all_known_sectors]
     preferred_sectors = st.multiselect("Favourite sectors (optional)", options=all_known_sectors, default=valid_defaults)
@@ -699,6 +795,12 @@ with st.sidebar:
         risk_per_trade_pct=risk_per_trade_pct,
         max_atr_pct=max_atr_pct,
         max_position_pct=max_position_pct,
+        max_holding_days=MAX_HOLDING_OPTIONS[max_holding_label],
+        allow_holding_extension=allow_holding_extension,
+        annual_target_pct=annual_target_pct,
+        inflation_pct=inflation_pct,
+        fd_rate_pct=fd_rate_pct,
+        tax_rate_pct=tax_rate_pct,
         preferred_sectors=preferred_sectors,
     )
     if st.button("💾 Save settings", width="stretch"):
@@ -788,6 +890,65 @@ portfolio_summary = summarize_portfolio(
     cash_available=(groww_margin.cnc_balance_available if groww_margin and groww_margin.cnc_balance_available > 0 else None),
 )
 
+# --- PHASE 4: TRADE MANAGER + BENCHMARK ---
+realised_pnl = sum(
+    float(row.get("realized_pnl") or 0.0)
+    for row in tracked_rows
+    if row.get("status") == "Closed" and row.get("trade_mode", "Live") == "Live"
+)
+unrealised_net_pnl = 0.0
+for position in portfolio_summary.positions:
+    if position.entry_price > 0 and position.current_price > 0 and position.quantity > 0:
+        unrealised_net_pnl += calculate_groww_delivery_charges(
+            position.entry_price, position.current_price, position.quantity
+        ).net_pnl
+tracked_dates = [_parse_trade_date(row.get("created_at", "")) for row in tracked_rows if row.get("created_at")]
+elapsed_days = (date.today() - min(tracked_dates)).days if tracked_dates else 0
+benchmark = benchmark_summary(
+    capital=current_profile.capital_inr,
+    realised_pnl=realised_pnl,
+    unrealised_net_pnl=unrealised_net_pnl,
+    inflation_pct=current_profile.inflation_pct,
+    fd_rate_pct=current_profile.fd_rate_pct,
+    annual_target_pct=current_profile.annual_target_pct,
+    tax_rate_pct=current_profile.tax_rate_pct,
+    elapsed_days=elapsed_days,
+)
+trade_assessments: List[dict] = []
+for row in tracked_rows:
+    if row.get("status") != "Open" or int(row.get("quantity") or 0) <= 0:
+        continue
+    symbol = row["symbol"]
+    live_stock = stocks_by_symbol.get(symbol)
+    current_price = live_stock.close if live_stock else float(row.get("entry_price") or 0)
+    expected_days = 21
+    if live_stock:
+        expected_days = _holding_plan_for_stock(
+            live_stock, current_profile, regime.regime_label if regime else ""
+        ).target_1_high_days
+    assessment = assess_open_trade(
+        entry_price=float(row.get("entry_price") or 0),
+        current_price=current_price,
+        stop_loss=float(row.get("stop_loss") or 0),
+        target_price=float(row.get("target_price") or (live_stock.target_1 if live_stock else 0)),
+        quantity=int(row.get("quantity") or 0),
+        days_held=(date.today() - _parse_trade_date(row.get("created_at", ""))).days,
+        max_holding_days=current_profile.max_holding_days,
+        expected_target_days=expected_days,
+        allow_extension=current_profile.allow_holding_extension,
+        above_ema20=live_stock.above_ema20 if live_stock else False,
+        above_sma50=live_stock.above_sma50 if live_stock else False,
+        rsi_14=live_stock.rsi_14 if live_stock else 50.0,
+        atr_14=live_stock.atr_14 if live_stock else 0.0,
+        ema_20=live_stock.ema_20 if live_stock else 0.0,
+    )
+    trade_assessments.append({
+        "symbol": symbol,
+        "mode": row.get("trade_mode", "Live"),
+        "current_price": current_price,
+        "assessment": assessment,
+    })
+
 # --- SIMPLE MAIN NAVIGATION ---
 st.title("📈 Swing Helper")
 st.caption("Simple stock decisions: what looks good, what to avoid, and how much risk to take.")
@@ -836,6 +997,8 @@ if page == "🏠 Today":
         st.caption("No live holdings found yet. Add trades in My Trades or connect Groww there, and this safety check will become personal.")
     for warning in portfolio_summary.warnings:
         st.warning(warning)
+    _render_trade_assessments([item for item in trade_assessments if item["mode"] == "Live"])
+    _render_benchmark(benchmark)
     st.subheader("Upcoming events")
     st.caption("Check results dates and major warnings for your holdings and today's top ideas.")
     if st.button("Check upcoming events", width="stretch"):
@@ -1341,6 +1504,37 @@ elif page == "📊 Check a Stock":
 
         _render_decision_card(active_stock, regime.regime_label if regime else "")
 
+        holding_plan = _holding_plan_for_stock(active_stock, current_profile, regime.regime_label if regime else "")
+        st.markdown("### Holding-period plan")
+        fit_icon = "🟢" if holding_plan.fits_profile else "🔴"
+        st.markdown(f"**{fit_icon} {holding_plan.fit_text}**")
+        h1, h2, h3, h4 = st.columns(4)
+        h1.metric("Entry zone", f"₹{active_stock.entry_zone_low:,.0f}–₹{active_stock.entry_zone_high:,.0f}")
+        h2.metric("Stop loss", f"₹{active_stock.stop_loss:,.0f}")
+        h3.metric("Target 1", f"₹{active_stock.target_1:,.0f}", f"Estimated {holding_plan.target_1_text}")
+        h4.metric("Target 2", f"₹{active_stock.target_2:,.0f}", f"Estimated {holding_plan.target_2_text}")
+        invested_for_plan = max(active_stock.entry_price, active_stock.entry_zone_high) * active_stock.suggested_qty
+        annualised_t1 = annualised_return_pct(
+            active_stock.net_profit_t1,
+            invested_for_plan,
+            max(1, (holding_plan.target_1_low_days + holding_plan.target_1_high_days) // 2),
+        )
+        st.write(
+            f"**Quantity:** {active_stock.suggested_qty} shares • **Maximum planned loss:** ₹{active_stock.max_risk_inr:,.0f} • "
+            f"**Net profit at Target 1:** ₹{active_stock.net_profit_t1:,.0f} • "
+            f"**Annualised estimate:** {annualised_t1:+.1f}% if Target 1 is reached in the estimated period"
+            if annualised_t1 is not None else
+            f"**Quantity:** {active_stock.suggested_qty} shares • **Maximum planned loss:** ₹{active_stock.max_risk_inr:,.0f}"
+        )
+        review_dates = checkpoint_dates(date.today(), holding_plan.checkpoint_days)
+        st.write("**Review checkpoints:** " + ", ".join(
+            f"day {day} ({review_date.isoformat()})"
+            for day, review_date in zip(holding_plan.checkpoint_days, review_dates)
+        ))
+        st.write(f"**Time stop:** review/reduce/exit by day {holding_plan.time_stop_days} if Target 1 progress is not satisfactory.")
+        st.write(f"**If target is not achieved:** {holding_plan.action_if_not_achieved}")
+        st.caption(f"Holding-period confidence: {holding_plan.confidence}. " + " ".join(holding_plan.reasons))
+
         st.plotly_chart(
             _plot_stock_chart(active_sym, active_df, stop_loss=active_stock.stop_loss, target_1=active_stock.target_1),
             width="stretch",
@@ -1458,6 +1652,8 @@ elif page == "📊 Check a Stock":
 elif page == "💼 My Trades":
     st.subheader("My trades")
     st.caption("Your watchlist, paper trades, live trades, and results in one place.")
+    _render_trade_assessments(trade_assessments)
+    _render_benchmark(benchmark)
 
     # Add/Update Stock Form
     with st.expander("➕ Add shares I already own", expanded=True):
@@ -1710,6 +1906,12 @@ elif page == "💼 My Trades":
                     risk_per_trade_pct=current_profile.risk_per_trade_pct,
                     max_atr_pct=current_profile.max_atr_pct,
                     max_position_pct=current_profile.max_position_pct,
+                    max_holding_days=current_profile.max_holding_days,
+                    allow_holding_extension=current_profile.allow_holding_extension,
+                    annual_target_pct=current_profile.annual_target_pct,
+                    inflation_pct=current_profile.inflation_pct,
+                    fd_rate_pct=current_profile.fd_rate_pct,
+                    tax_rate_pct=current_profile.tax_rate_pct,
                     preferred_sectors=current_profile.preferred_sectors,
                 )
                 save_profile(updated_prof, user_id=CURRENT_USER_ID)

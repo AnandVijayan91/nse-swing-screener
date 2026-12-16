@@ -47,7 +47,13 @@ A simple Python + Streamlit swing-trading decision helper for common users: Toda
    - Today page can check upcoming events for live holdings and the top three ideas.
    - Event/news data is cached for 12 hours; headline tone is only a keyword check and important news should be read before deciding.
 
-8. **Automated Daily Alerts (`notify.py`)**
+8. **Phase 4 Trade Manager, Holding-Period Plan & Benchmark**
+   - Settings include preferred holding period, maximum holding period (1 month to 1 year), extension permission, annual return target, inflation/FD benchmarks, and estimated tax rate.
+   - Check a Stock estimates a realistic holding range for Target 1 and Target 2 using target distance, ATR, setup, trend, relative strength, and market regime. It shows profile fit, review checkpoints, time stop, annualised return estimate, and the action plan if the target is not achieved.
+   - Today and My Trades classify open trades as on track, slow but valid, not working, thesis broken, or target reached, with one action: Hold, Book partial profit, Move stop loss, Reduce, Exit, or Review urgently.
+   - Benchmark dashboard compares realised plus open net profit after estimated charges/tax with inflation, FD, and the user's annual target. Holding-period estimates are ranges, not promised dates.
+
+9. **Automated Daily Alerts (`notify.py`)**
    - Run `python notify.py` (or schedule via Windows Task Scheduler at 3:45 PM IST) to save `data/latest_digest.txt` and dispatch urgent SL/Target alerts + Top 3 setups via Windows Toast, Telegram, or Email SMTP.
 
 ## Quick Start

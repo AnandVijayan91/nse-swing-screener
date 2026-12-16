@@ -158,6 +158,17 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE user_profile ADD COLUMN max_position_pct REAL NOT NULL DEFAULT 20.0"
             )
+        phase4_columns = {
+            "max_holding_days": "INTEGER NOT NULL DEFAULT 180",
+            "allow_holding_extension": "INTEGER NOT NULL DEFAULT 1",
+            "annual_target_pct": "REAL NOT NULL DEFAULT 11.0",
+            "inflation_pct": "REAL NOT NULL DEFAULT 6.17",
+            "fd_rate_pct": "REAL NOT NULL DEFAULT 6.25",
+            "tax_rate_pct": "REAL NOT NULL DEFAULT 20.0",
+        }
+        for column, definition in phase4_columns.items():
+            if column not in profile_cols:
+                conn.execute(f"ALTER TABLE user_profile ADD COLUMN {column} {definition}")
 
 
 def _create_tracked_stocks_table(conn: sqlite3.Connection) -> None:
@@ -202,6 +213,12 @@ def _create_user_profile_table(conn: sqlite3.Connection) -> None:
             risk_per_trade_pct REAL NOT NULL,
             max_atr_pct REAL NOT NULL,
             max_position_pct REAL NOT NULL DEFAULT 20.0,
+            max_holding_days INTEGER NOT NULL DEFAULT 180,
+            allow_holding_extension INTEGER NOT NULL DEFAULT 1,
+            annual_target_pct REAL NOT NULL DEFAULT 11.0,
+            inflation_pct REAL NOT NULL DEFAULT 6.17,
+            fd_rate_pct REAL NOT NULL DEFAULT 6.25,
+            tax_rate_pct REAL NOT NULL DEFAULT 20.0,
             preferred_sectors_json TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
@@ -368,6 +385,12 @@ def load_profile(user_id: int = 1) -> UserProfile:
         risk_per_trade_pct=float(row["risk_per_trade_pct"]),
         max_atr_pct=float(row["max_atr_pct"]),
         max_position_pct=float(row["max_position_pct"] or 20.0),
+        max_holding_days=int(row["max_holding_days"] or 180),
+        allow_holding_extension=bool(row["allow_holding_extension"]),
+        annual_target_pct=float(row["annual_target_pct"] if row["annual_target_pct"] is not None else 11.0),
+        inflation_pct=float(row["inflation_pct"] if row["inflation_pct"] is not None else 6.17),
+        fd_rate_pct=float(row["fd_rate_pct"] if row["fd_rate_pct"] is not None else 6.25),
+        tax_rate_pct=float(row["tax_rate_pct"] if row["tax_rate_pct"] is not None else 20.0),
         preferred_sectors=sectors,
     )
 
@@ -381,8 +404,10 @@ def save_profile(profile: UserProfile, user_id: int = 1) -> None:
             INSERT INTO user_profile (
                 user_id, risk_tolerance, holding_horizon, style_preference,
                 capital_inr, risk_per_trade_pct, max_atr_pct, max_position_pct,
+                max_holding_days, allow_holding_extension, annual_target_pct,
+                inflation_pct, fd_rate_pct, tax_rate_pct,
                 preferred_sectors_json, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
                 risk_tolerance = excluded.risk_tolerance,
                 holding_horizon = excluded.holding_horizon,
@@ -391,6 +416,12 @@ def save_profile(profile: UserProfile, user_id: int = 1) -> None:
                 risk_per_trade_pct = excluded.risk_per_trade_pct,
                 max_atr_pct = excluded.max_atr_pct,
                 max_position_pct = excluded.max_position_pct,
+                max_holding_days = excluded.max_holding_days,
+                allow_holding_extension = excluded.allow_holding_extension,
+                annual_target_pct = excluded.annual_target_pct,
+                inflation_pct = excluded.inflation_pct,
+                fd_rate_pct = excluded.fd_rate_pct,
+                tax_rate_pct = excluded.tax_rate_pct,
                 preferred_sectors_json = excluded.preferred_sectors_json,
                 updated_at = excluded.updated_at
             """,
@@ -403,6 +434,12 @@ def save_profile(profile: UserProfile, user_id: int = 1) -> None:
                 profile.risk_per_trade_pct,
                 profile.max_atr_pct,
                 profile.max_position_pct,
+                int(profile.max_holding_days),
+                int(profile.allow_holding_extension),
+                profile.annual_target_pct,
+                profile.inflation_pct,
+                profile.fd_rate_pct,
+                profile.tax_rate_pct,
                 json.dumps(profile.preferred_sectors),
                 now,
             ),

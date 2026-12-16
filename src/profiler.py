@@ -17,12 +17,18 @@ from src.screener import MarketRegime, ScreenedStock
 @dataclass
 class UserProfile:
     risk_tolerance: str = "Moderate"  # Conservative | Moderate | Aggressive
-    holding_horizon: str = "1-3 Weeks"  # 3-7 Days | 1-3 Weeks | 3-8 Weeks
+    holding_horizon: str = "1-3 Weeks"  # 3-7 Days | 1-3 Weeks | 3-8 Weeks | 1-3 Months | 3-6 Months | 6-12 Months
     style_preference: str = "High Win-Rate"  # High Win-Rate | Balanced | Big Winners (Higher R:R)
     capital_inr: float = 200000.0
     risk_per_trade_pct: float = 1.5
     max_atr_pct: float = 4.5
     max_position_pct: float = 20.0
+    max_holding_days: int = 180
+    allow_holding_extension: bool = True
+    annual_target_pct: float = 11.0
+    inflation_pct: float = 6.17
+    fd_rate_pct: float = 6.25
+    tax_rate_pct: float = 20.0
     preferred_sectors: List[str] = field(default_factory=list)
 
 
@@ -94,11 +100,16 @@ def inspect_personal_interest(
     elif profile.holding_horizon == "1-3 Weeks":
         scores["Trend Pullback"] += 20
         scores["Momentum Breakout"] += 15
-    else:  # 3-8 Weeks
+    elif profile.holding_horizon == "3-8 Weeks":
         scores["Trend Pullback"] += 22
         scores["Momentum Breakout"] += 18
         scores["Mean Reversion"] -= 10
         insights.append("Multi-week swing holds capture full Trend Pullback and Breakout waves.")
+    else:  # 1-12 month positional swing
+        scores["Trend Pullback"] += 24
+        scores["Momentum Breakout"] += 14
+        scores["Mean Reversion"] -= 14
+        insights.append("Longer holding periods favour quality trend positions with checkpoint reviews, not quick oversold bounces.")
 
     # 3. Win-rate vs R:R preference
     if profile.style_preference == "High Win-Rate":
