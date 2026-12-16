@@ -376,8 +376,22 @@ def evaluate_stock(
     """Compute indicators and score all 3 swing trading setups for one NSE stock."""
     if raw_df is None or len(raw_df) < 60:
         return None
-
     df = compute_indicators(raw_df, benchmark_close=bench_close)
+    stock = evaluate_indicator_frame(meta, df)
+    return (stock, df) if stock else None
+
+
+def evaluate_indicator_frame(
+    meta: StockMeta,
+    df: pd.DataFrame,
+) -> Optional[ScreenedStock]:
+    """Score one stock from precomputed causal indicators.
+
+    Historical backtests slice the indicator frame at each signal date and
+    call this same function, so the tested pick logic matches the live app.
+    """
+    if df is None or len(df) < 60:
+        return None
     last = df.iloc[-1]
     prev = df.iloc[-2] if len(df) >= 2 else last
 
@@ -708,7 +722,7 @@ def evaluate_stock(
         sector=meta.sector,
         close=round(close, 2),
         price_date=str(df.index[-1].date()) if hasattr(df.index[-1], "date") else str(df.index[-1]),
-        data_source=str(raw_df.attrs.get("data_source", "Yahoo Finance")),
+        data_source=str(df.attrs.get("data_source", "Yahoo Finance")),
         change_1d_pct=round(_safe_float(last["Ret_1D_Pct"]), 2),
         ret_5d_pct=round(_safe_float(last["Ret_5D_Pct"]), 2),
         ret_20d_pct=round(_safe_float(last["Ret_20D_Pct"]), 2),
@@ -766,7 +780,7 @@ def evaluate_stock(
         history_bars=history_bars,
         near_52w_preset=near_52w_preset,
     )
-    return screened, df
+    return screened
 
 
 def attach_earnings_warnings(stocks: List[ScreenedStock], max_checks: int = 8, lookahead_days: int = 10) -> None:

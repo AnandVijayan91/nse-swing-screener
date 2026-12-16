@@ -22,6 +22,7 @@ from src.events import fetch_events
 from src.fundamentals import build_decision_card, fetch_fundamentals
 from src.groww_client import GrowwAuthError, GrowwClient, GrowwHolding, GrowwMargin, generate_access_token
 from src.indicators import compute_indicators
+from src.portfolio_backtest import PortfolioBacktestConfig, run_portfolio_backtest, summarize_trades
 from src.portfolio import PortfolioPosition, assess_candidate, average_correlation, parse_manual_holdings, summarize_portfolio
 from src.nse_universe import ALL_NSE_EQUITY, StockMeta, build_sector_lookup, get_universe, strip_exchange_suffix, to_yf_ticker
 from src.profiler import (
@@ -1347,8 +1348,27 @@ if page == "⚙️ More":
     else:
         st.warning("No stocks loaded yet. Click 'Scan Now' in the sidebar.")
 
+    with st.expander("🧪 Exact-pick portfolio backtest (5 years, Nifty 100)", expanded=False):
+        st.caption("Tests the app's actual top ENTER NOW picks with next-day entry inside the entry zone, cash/position/sector/total-risk limits, gap-through-stop exits, slippage, Groww charges, and estimated tax. Point-in-time fundamentals/events are excluded to avoid look-ahead bias. This can take a few minutes.")
+        if st.button("Run exact-pick portfolio backtest", key="run_exact_portfolio_backtest"):
+            with st.spinner("Downloading 5 years of data and simulating daily portfolio decisions..."):
+                import yfinance as yf
+                from src.screener import _extract_ticker_df
+                bt_universe = get_universe("Nifty 100")
+                bt_raw, _ = download_ohlcv_batch([m.symbol for m in bt_universe], period="5y")
+                bt_bench = _extract_ticker_df(yf.download("^NSEI", period="5y", interval="1d", progress=False, auto_adjust=True), "^NSEI")
+                bt_result = run_portfolio_backtest(bt_universe, bt_raw, bt_bench, current_profile, PortfolioBacktestConfig(initial_capital=current_profile.capital_inr, tax_rate_pct=_profile_value(current_profile, "tax_rate_pct")))
+                st.session_state["exact_portfolio_backtest"] = bt_result
+        bt_result = st.session_state.get("exact_portfolio_backtest")
+        if bt_result:
+            bt_summary = summarize_trades(bt_result.trades)
+            st.write(f"**Period:** {bt_result.start_date} to {bt_result.end_date} • **Final equity after estimated tax:** ₹{bt_result.final_equity:,.0f} • **Return:** {bt_result.total_return_pct:+.2f}% • **CAGR:** {bt_result.cagr_pct:+.2f}% • **Max drawdown:** {bt_result.max_drawdown_pct:.2f}%")
+            st.write(f"**Trades:** {bt_summary['trades']} • **Win rate:** {bt_summary['win_rate_pct']}% • **Average R:** {bt_summary['avg_r']:+.3f}R • **Profit factor:** {bt_summary['profit_factor']}")
+            st.caption(f"Skipped orders: {bt_result.skipped_orders}")
+            st.dataframe(pd.DataFrame([t.__dict__ for t in bt_result.trades]), width="stretch", hide_index=True)
+
     if indicator_frames:
-        with st.expander("📈 1-Year Historical Backtest Across Scanned Universe", expanded=False):
+        with st.expander("📈 Simplified strategy-rule backtest (not exact app picks)", expanded=False):
             # Keep the broad-universe backtest responsive; the full scan results
             # remain available in the screener table.
             backtest_frames = {

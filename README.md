@@ -17,9 +17,10 @@ A simple Python + Streamlit swing-trading decision helper for common users: Toda
      - **Trend Pullback**, **Momentum Breakout**, or **Oversold Mean Reversion**
    - Ranks every screened NSE stock by **Overall Rank Score** with sector diversification, weekly trend alignment, upcoming earnings/ex-dividend alerts, and 6-month overhead resistance checks.
 
-2. **Net-of-Charges Trade Plans & 1-Year Walk-Forward Backtester**
+2. **Net-of-Charges Trade Plans & Exact-Pick Portfolio Backtester**
    - Automatically calculates Entry Zone, GTT Stop Loss, Target 1/2, Share Qty, **Groww Equity Delivery Charges (Brokerage, STT, Stamp Duty, DP, GST)**, Breakeven Price, and **Net Profit** with one-click copyable trade cards.
-   - Simulates 1-year historical performance with 50% partial exit at 2R, breakeven + 20 EMA trailing stop, and 0.35% round-trip slippage/tax drag.
+   - More includes a 5-year Nifty 100 exact-pick portfolio backtest: same live pick logic after each close, next-day entry only inside the entry zone, cash/position/sector/total-risk limits, gap-through-stop exits, slippage, Groww charges, and estimated tax. Point-in-time fundamentals/events are excluded to avoid look-ahead bias.
+   - The older simplified strategy-rule backtest is labelled separately and is not presented as exact app-pick performance.
 
 3. **Interactive Chart, Paper Trading & Performance Journal**
    - Multi-pane Plotly candlestick chart (`20 EMA`, `50 SMA`, `200 SMA`, Bollinger Bands, Volume, `RSI 14`) and ATR Position Sizer.
