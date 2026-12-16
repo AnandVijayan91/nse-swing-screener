@@ -82,3 +82,7 @@ GROWW_API_SECRET=
 ```
 
 *(Note: Groww Trading API access tokens expire daily at 6:00 AM IST.)*
+
+## Reliability testing
+
+Strategy changes should be checked with walk-forward yearly periods, slippage/entry-delay/risk/position stress tests, and Monte Carlo trade-sequence simulation (`src/reliability.py`) before being treated as reliable. Historical results still need forward paper-trading validation.

@@ -39,6 +39,8 @@ class PortfolioBacktestConfig:
     inflation_pct: float = 6.17
     fd_rate_pct: float = 6.25
     warmup_bars: int = 250
+    entry_delay_days: int = 0
+    risk_per_trade_cap_pct: Optional[float] = None
 
 
 @dataclass
@@ -178,9 +180,7 @@ def run_portfolio_backtest(
 
     cash = float(config.initial_capital)
     positions: Dict[str, dict] = {}
-    pending: List[ScreenedStock] = []
-    pending_signal_date = ""
-    pending_regime = ""
+    pending_orders: List[dict] = []
     trades: List[BacktestTrade] = []
     equity_curve: List[dict] = []
     skipped: Dict[str, int] = {}
@@ -197,8 +197,14 @@ def run_portfolio_backtest(
             bench_idx = bench_idx.start
         regime = _regime_at(bench, int(bench_idx))
 
-        # Fill yesterday's exact picks at today's open, only inside zone.
-        for stock in pending:
+        # Fill due exact picks at today's open, only inside zone. The
+        # optional delay is used only for reliability stress testing.
+        due_orders = [o for o in pending_orders if o["execute_on"] <= day]
+        pending_orders = [o for o in pending_orders if o["execute_on"] > day]
+        for order in due_orders:
+            stock = order["stock"]
+            pending_signal_date = order["signal_date"]
+            pending_regime = order["regime"]
             frame = frames.get(stock.symbol)
             if frame is None or day not in frame.index:
                 skip("missing entry-day data"); continue
@@ -219,8 +225,11 @@ def run_portfolio_backtest(
             sector_value = sum(p["trade"].remaining_quantity * float(frames[s].loc[day, "Close"]) for s, p in positions.items() if p["trade"].sector == stock.sector and day in frames[s].index)
             open_risk = sum(max(0.0, p["trade"].entry_price - p["trade"].stop_loss) * p["trade"].remaining_quantity for p in positions.values())
             risk_per_share = entry - stock.stop_loss
+            effective_risk_pct = profile.risk_per_trade_pct
+            if config.risk_per_trade_cap_pct is not None:
+                effective_risk_pct = min(effective_risk_pct, config.risk_per_trade_cap_pct)
             qty = min(
-                int((equity_now * profile.risk_per_trade_pct / 100.0) // risk_per_share),
+                int((equity_now * effective_risk_pct / 100.0) // risk_per_share),
                 int((equity_now * profile.max_position_pct / 100.0) // entry),
                 int(cash // entry),
                 int(max(0.0, equity_now * config.max_sector_pct / 100.0 - sector_value) // entry),
@@ -240,8 +249,6 @@ def run_portfolio_backtest(
             cash -= entry * qty
             positions[stock.symbol] = {"trade": trade, "initial_stop": stock.stop_loss, "cash_credit": 0.0}
             trades.append(trade)
-        pending = []
-
         # Exits during today. Stop is checked before target on the same bar.
         for symbol in list(positions):
             position = positions[symbol]; trade = position["trade"]; frame = frames[symbol]
@@ -294,9 +301,12 @@ def run_portfolio_backtest(
                 candidates.append(stock)
         recommendation = inspect_personal_interest(profile, candidates, list(positions), regime)
         candidates = apply_personal_fit_scores(candidates, profile, recommendation, regime_label=regime.regime_label)
-        pending = [s for s in candidates if s.action_signal == "ENTER NOW" and s.affordable and s.symbol not in positions][: config.max_new_positions_per_day]
-        pending_signal_date = str(day.date())
-        pending_regime = regime.regime_label
+        new_picks = [s for s in candidates if s.action_signal == "ENTER NOW" and s.affordable and s.symbol not in positions][: config.max_new_positions_per_day]
+        # Next trading day is the earliest fill; entry_delay_days adds
+        # whole calendar days for stress testing delayed execution.
+        execute_on = day + pd.Timedelta(days=1 + max(0, config.entry_delay_days))
+        for stock in new_picks:
+            pending_orders.append({"stock": stock, "signal_date": str(day.date()), "regime": regime.regime_label, "execute_on": execute_on})
 
     # Close anything still open at final close for a complete result.
     final_day = dates[-1]

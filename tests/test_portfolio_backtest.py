@@ -12,3 +12,11 @@ class PortfolioBacktestTests(unittest.TestCase):
         self.assertEqual(s['win_rate_pct'],50.0)
         self.assertEqual(s['net_pnl'],30.0)
 if __name__=='__main__':unittest.main()
+
+from src.reliability import monte_carlo_trade_sequence
+class ReliabilityTests(unittest.TestCase):
+    def test_monte_carlo_is_deterministic(self):
+        a=monte_carlo_trade_sequence([100,-50,200],simulations=100)
+        b=monte_carlo_trade_sequence([100,-50,200],simulations=100)
+        self.assertEqual(a,b)
+        self.assertEqual(a['trades_per_simulation'],3)
