@@ -1,5 +1,5 @@
 import unittest
-from src.portfolio_backtest import BacktestTrade, summarize_trades
+from src.portfolio_backtest import BacktestTrade, PortfolioBacktestConfig, summarize_trades
 
 class PortfolioBacktestTests(unittest.TestCase):
     def test_summary(self):
@@ -20,3 +20,12 @@ class ReliabilityTests(unittest.TestCase):
         b=monte_carlo_trade_sequence([100,-50,200],simulations=100)
         self.assertEqual(a,b)
         self.assertEqual(a['trades_per_simulation'],3)
+
+
+class StrategyV3ConfigTests(unittest.TestCase):
+    def test_v3_defaults_trade_less_and_keep_proven_exit(self):
+        cfg = PortfolioBacktestConfig()
+        self.assertEqual(cfg.max_positions, 3)
+        self.assertEqual(cfg.max_new_positions_per_day, 1)
+        self.assertEqual(cfg.partial_r, 2.0)
+        self.assertEqual(cfg.no_progress_days, 0)

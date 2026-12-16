@@ -400,7 +400,7 @@ class ContradictionFixTests(unittest.TestCase):
         scored.resistance_warning = ""
         scored = apply_personal_fit_scores([scored], profile, rec, regime_label="Cautious / Bearish")[0]
         self.assertEqual(scored.action_signal, "WATCHLIST")
-        self.assertTrue(any("Strategy v2" in note for note in scored.fit_notes))
+        self.assertTrue(any("Strategy v3" in note for note in scored.fit_notes))
 
     def test_decision_score_capped_when_vetoed(self):
         from src.fundamentals import FundamentalSnapshot, build_decision_card
@@ -411,3 +411,52 @@ class ContradictionFixTests(unittest.TestCase):
         card = build_decision_card(fundamental, 95, "ENTER NOW", 50)
         self.assertEqual(card.action, "AVOID")
         self.assertLessEqual(card.decision_score, 49)
+
+
+class StrategyV3Tests(unittest.TestCase):
+    def _stock(self, symbol, score=95.0, confirmed=True):
+        from src.screener import ScreenedStock
+        return ScreenedStock(
+            symbol=symbol, yf_ticker=f"{symbol}.NS", name=symbol, sector="Other",
+            close=100, change_1d_pct=1, ret_5d_pct=2, ret_20d_pct=5, ret_60d_pct=10,
+            rs_20d_pct=3, rs_60d_pct=5, rsi_14=55, adx_14=25, atr_14=2.5, atr_pct=2.5,
+            rel_volume=1.5, turnover_cr=100, pct_from_52w_high=-5, bb_width_pct=5,
+            contraction_ratio=.8, above_ema20=True, above_sma50=True, above_sma200=True,
+            trend_pullback_score=score, momentum_breakout_score=80, mean_reversion_score=50,
+            best_setup="Trend Pullback", best_setup_score=score,
+            entry_price=100, entry_zone_low=99, entry_zone_high=100.5,
+            stop_loss=95, target_1=110, target_2=115, risk_pct=5,
+            reward_risk=2, target_1_pct=10, target_2_pct=15,
+            action_signal="ENTER NOW", weekly_trend="Bullish",
+            confirmation_candle=confirmed, close_location_pct=80.0,
+            close_above_prev_high=confirmed, rsi_rising=True,
+            confirmation_reason="Confirmation candle: strong close",
+        )
+
+    def test_v3_requires_confirmation_candle(self):
+        profile = UserProfile()
+        stock = self._stock("NOCONF", confirmed=False)
+        rec = inspect_personal_interest(profile, [stock])
+        scored = apply_personal_fit_scores([stock], profile, rec, regime_label="Bullish Uptrend")[0]
+        self.assertEqual(scored.action_signal, "WATCHLIST")
+        self.assertTrue(any("confirmation candle" in note for note in scored.fit_notes))
+
+    def test_v3_keeps_only_top_two_entries(self):
+        profile = UserProfile()
+        stocks = [self._stock(f"S{i}", score=95 - i) for i in range(4)]
+        rec = inspect_personal_interest(profile, stocks)
+        scored = apply_personal_fit_scores(stocks, profile, rec, regime_label="Bullish Uptrend")
+        self.assertEqual(sum(s.action_signal == "ENTER NOW" for s in scored), 2)
+
+    def test_confirmation_fields_are_causal(self):
+        prices = np.linspace(100.0, 200.0, 260)
+        df = _make_ohlcv(prices)
+        # Final day: strong bullish close above previous high, top of range.
+        df.iloc[-1, df.columns.get_loc("Open")] = 199.0
+        df.iloc[-1, df.columns.get_loc("Low")] = 198.5
+        df.iloc[-1, df.columns.get_loc("High")] = 202.5
+        df.iloc[-1, df.columns.get_loc("Close")] = 202.0
+        stock, _ = evaluate_stock(StockMeta("CONF", "CONF.NS", "Conf", "Other"), df)
+        self.assertTrue(stock.close_above_prev_high)
+        self.assertGreaterEqual(stock.close_location_pct, 65.0)
+        self.assertTrue(stock.confirmation_candle)

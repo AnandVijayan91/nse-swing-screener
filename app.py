@@ -868,7 +868,7 @@ elif auto_refresh and st.session_state.get("market_regime"):
     if age_sec > 900:
         should_auto_scan = True
 
-DATA_SCHEMA_VERSION = "strategy-v2"
+DATA_SCHEMA_VERSION = "strategy-v3"
 if st.session_state.get("data_schema_version") != DATA_SCHEMA_VERSION:
     should_auto_scan = True
     st.session_state["data_schema_version"] = DATA_SCHEMA_VERSION
@@ -1078,7 +1078,7 @@ if page == "🏠 Today":
             next_text = f" Results: {events.next_earnings_date}." if events.next_earnings_date else ""
             st.success(f"{symbol}: no major event found.{next_text}")
     st.subheader("Top 3 ideas for you")
-    st.caption("These are starting points, not orders. Open a stock to see the full decision and risks.")
+    st.caption("Strategy v3 keeps only the top 2 ready entries to avoid overtrading. These are starting points, not orders. Open a stock to see the full decision and risks.")
     today_pool = [s for s in stocks if s.affordable] or stocks
     today_top = select_diversified_top(today_pool, limit=3, max_per_sector=2) if today_pool else []
     if not today_top:
@@ -1348,8 +1348,8 @@ if page == "⚙️ More":
     else:
         st.warning("No stocks loaded yet. Click 'Scan Now' in the sidebar.")
 
-    with st.expander("🧪 Exact-pick portfolio backtest — Strategy v2 (5 years, Nifty 100)", expanded=False):
-        st.caption("Tests the app's actual top ENTER NOW picks with next-day entry inside the entry zone, cash/position/sector/total-risk limits, gap-through-stop exits, slippage, Groww charges, and estimated tax. Point-in-time fundamentals/events are excluded to avoid look-ahead bias. This can take a few minutes.")
+    with st.expander("🧪 Exact-pick portfolio backtest — Strategy v3 (5 years, Nifty 100)", expanded=False):
+        st.caption("Strategy v3: confirmation candle, stronger RS/volume/liquidity gates, only top entries; exit variants were tested and the proven 2R partial/breakeven/trailing exit was kept. Tests the app's actual top ENTER NOW picks with next-day entry inside the entry zone, cash/position/sector/total-risk limits, gap-through-stop exits, slippage, Groww charges, and estimated tax. Point-in-time fundamentals/events are excluded to avoid look-ahead bias. This can take a few minutes.")
         if st.button("Run exact-pick portfolio backtest", key="run_exact_portfolio_backtest"):
             with st.spinner("Downloading 5 years of data and simulating daily portfolio decisions..."):
                 import yfinance as yf

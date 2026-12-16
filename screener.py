@@ -121,6 +121,13 @@ class ScreenedStock:
     near_52w_preset: bool = False
     price_date: str = ""
     data_source: str = "Yahoo Finance"
+    # Strategy v3 causal entry-confirmation fields (signal day only).
+    close_location_pct: float = 0.0
+    bullish_engulfing: bool = False
+    close_above_prev_high: bool = False
+    rsi_rising: bool = False
+    confirmation_candle: bool = False
+    confirmation_reason: str = ""
 
 
 def _extract_ticker_df(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:
@@ -428,6 +435,30 @@ def evaluate_indicator_frame(
     contraction = _safe_float(last["Contraction_Ratio"], 0.7)
     rs_20 = _safe_float(last["RS_20D_Pct"], 0.0)
     rs_60 = _safe_float(last["RS_60D_Pct"], 0.0)
+
+    # Strategy v3 confirmation candle: buyers must prove themselves on the
+    # signal day itself. All inputs are from the signal day or earlier.
+    prev_open = _safe_float(prev["Open"], close)
+    prev_close = _safe_float(prev["Close"], close)
+    prev_high = _safe_float(prev["High"], close)
+    day_range = max(high - low, 1e-6)
+    close_location = (close - low) / day_range
+    bullish_engulfing = bool(close > open_p and prev_close < prev_open and close >= prev_open and open_p <= prev_close)
+    close_above_prev_high = bool(close > prev_high)
+    rsi_rising = bool(rsi14 > rsi_prev)
+    confirmation_candle = bool(
+        close > open_p
+        and close > prev_close
+        and close_location >= 0.65
+        and (close_above_prev_high or bullish_engulfing)
+    )
+    if confirmation_candle:
+        confirmation_reason = (
+            "Confirmation candle: strong close in top of day range"
+            + (" above previous day high" if close_above_prev_high else " (bullish engulfing)")
+        )
+    else:
+        confirmation_reason = "No confirmation candle yet: wait for a strong bullish close above the previous day high"
 
     above_ema20 = close > ema20
     above_sma50 = close > sma50
@@ -779,6 +810,12 @@ def evaluate_indicator_frame(
         pct_from_250d_high=round(pct_250d, 2),
         history_bars=history_bars,
         near_52w_preset=near_52w_preset,
+        close_location_pct=round(close_location * 100.0, 1),
+        bullish_engulfing=bullish_engulfing,
+        close_above_prev_high=close_above_prev_high,
+        rsi_rising=rsi_rising,
+        confirmation_candle=confirmation_candle,
+        confirmation_reason=confirmation_reason,
     )
     return screened
 

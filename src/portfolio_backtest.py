@@ -30,8 +30,8 @@ from src.screener import MarketRegime, ScreenedStock, evaluate_indicator_frame
 @dataclass
 class PortfolioBacktestConfig:
     initial_capital: float = 200000.0
-    max_positions: int = 4
-    max_new_positions_per_day: int = 2
+    max_positions: int = 3
+    max_new_positions_per_day: int = 1
     max_sector_pct: float = 30.0
     max_total_risk_pct: float = 4.5
     slippage_pct: float = 0.10
@@ -41,6 +41,13 @@ class PortfolioBacktestConfig:
     warmup_bars: int = 250
     entry_delay_days: int = 0
     risk_per_trade_cap_pct: Optional[float] = None
+    # Exit rules: 1.5R partial and 7-day no-progress variants were tested
+    # on identical v3 entries and both reduced total return, so v3 keeps
+    # the proven 2R partial + breakeven + 20 EMA trail. The fields remain
+    # so the rejected variants can be reproduced transparently.
+    partial_r: float = 2.0
+    no_progress_days: int = 0
+    no_progress_max_r: float = 0.5
 
 
 @dataclass
@@ -211,7 +218,7 @@ def run_portfolio_backtest(
             if stock.symbol in positions:
                 skip("already held"); continue
             if cooldown_until.get(stock.symbol, day) > day:
-                skip("Strategy v2 cooldown after losses"); continue
+                skip("Strategy v3 cooldown after losses"); continue
             if len(positions) >= config.max_positions:
                 skip("maximum positions"); continue
             row = frame.loc[day]
@@ -247,7 +254,7 @@ def run_portfolio_backtest(
                 remaining_quantity=qty, time_stop_days=stock.time_stop_days, initial_stop_loss=stock.stop_loss,
             )
             cash -= entry * qty
-            positions[stock.symbol] = {"trade": trade, "initial_stop": stock.stop_loss, "cash_credit": 0.0}
+            positions[stock.symbol] = {"trade": trade, "initial_stop": stock.stop_loss, "cash_credit": 0.0, "bars_held": 0, "max_high": entry}
             trades.append(trade)
         # Exits during today. Stop is checked before target on the same bar.
         for symbol in list(positions):
@@ -257,19 +264,32 @@ def run_portfolio_backtest(
             row = frame.loc[day]
             open_p, high, low, close = (float(row[x]) for x in ("Open", "High", "Low", "Close"))
             held_calendar = (day.date() - date.fromisoformat(trade.entry_date)).days
+            if str(day.date()) != trade.entry_date:
+                position["bars_held"] = position.get("bars_held", 0) + 1
+            position["max_high"] = max(position.get("max_high", trade.entry_price), high)
+            risk_ps = max(0.01, trade.entry_price - position["initial_stop"])
+            partial_price = trade.entry_price + config.partial_r * risk_ps
             if low <= trade.stop_loss:
                 exit_price = min(open_p, trade.stop_loss) * (1.0 - slip)
                 _sell(position, trade.remaining_quantity, exit_price, day, "stop loss / gap")
             else:
-                if not trade.t1_hit and high >= trade.target_1:
+                if not trade.t1_hit and high >= partial_price:
                     trade.t1_hit = True
                     qty = trade.remaining_quantity if trade.remaining_quantity == 1 else max(1, trade.remaining_quantity // 2)
-                    _sell(position, qty, trade.target_1 * (1.0 - slip), day, "Target 1 partial")
+                    _sell(position, qty, partial_price * (1.0 - slip), day, f"partial profit {config.partial_r:.1f}R")
                     trade.stop_loss = max(trade.stop_loss, trade.entry_price)
                 if trade.remaining_quantity and high >= trade.target_2:
                     _sell(position, trade.remaining_quantity, trade.target_2 * (1.0 - slip), day, "Target 2")
                 elif trade.remaining_quantity and trade.t1_hit and close < float(row["EMA_20"]):
                     _sell(position, trade.remaining_quantity, close * (1.0 - slip), day, "trailing 20 EMA")
+                elif (
+                    trade.remaining_quantity and not trade.t1_hit
+                    and config.no_progress_days > 0
+                    and position.get("bars_held", 0) >= config.no_progress_days
+                    and position.get("max_high", trade.entry_price) < trade.entry_price + config.no_progress_max_r * risk_ps
+                    and close < trade.entry_price + 0.25 * risk_ps
+                ):
+                    _sell(position, trade.remaining_quantity, close * (1.0 - slip), day, "no-progress exit")
                 elif trade.remaining_quantity and not trade.t1_hit and held_calendar >= trade.time_stop_days:
                     _sell(position, trade.remaining_quantity, close * (1.0 - slip), day, "Phase 4 time stop")
             if position.get("cash_credit"):
@@ -354,4 +374,6 @@ def summarize_trades(trades: List[BacktestTrade]) -> dict:
         "avg_r": round(sum(t.r_multiple for t in closed) / len(closed), 3),
         "profit_factor": round(gross_win / gross_loss, 2) if gross_loss else 99.0,
         "avg_holding_days": round(sum(t.holding_days for t in closed) / len(closed), 1),
+        "avg_win": round(gross_win / max(1, sum(t.net_pnl > 0 for t in closed)), 2),
+        "avg_loss": round(-gross_loss / max(1, sum(t.net_pnl < 0 for t in closed)), 2),
     }
