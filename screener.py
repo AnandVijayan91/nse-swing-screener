@@ -128,6 +128,12 @@ class ScreenedStock:
     rsi_rising: bool = False
     confirmation_candle: bool = False
     confirmation_reason: str = ""
+    # Research v4 context (annotation only; never changes v3 action).
+    research_rs_composite: float = 0.0
+    research_rs_percentile: float = 50.0
+    research_sector_rs: float = 0.0
+    research_sector_percentile: float = 50.0
+    research_breadth_score: float = 0.0
 
 
 def _extract_ticker_df(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:

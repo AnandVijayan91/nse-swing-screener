@@ -86,3 +86,18 @@ GROWW_API_SECRET=
 ## Reliability testing
 
 Strategy changes should be checked with walk-forward yearly periods, slippage/entry-delay/risk/position stress tests, and Monte Carlo trade-sequence simulation (`src/reliability.py`) before being treated as reliable. Historical results still need forward paper-trading validation.
+
+
+## Research v4 preview (does not change Strategy v3)
+
+Today shows a collapsed Research/v4 preview panel: market breadth (% above
+50/200-day averages, % positive over 20 days) and leading sectors by
+relative-strength percentile. Stock RS percentile (65% 60-day + 35% 20-day
+RS versus Nifty) and sector RS percentile are causal annotations only.
+Backtest research gates (breadth, sector percentile, RS percentile,
+equity-curve drawdown throttle) default off, so frozen Strategy v3
+ENTER NOW and paper-trading behaviour are unchanged. Exchange
+announcements/results/ASM/bulk-deal/delivery-% and point-in-time
+fundamentals are not integrated as historical gates because reliable
+causal history is not available from current feeds; verify them manually
+before any real order.

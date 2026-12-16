@@ -22,6 +22,7 @@ from src.events import fetch_events
 from src.fundamentals import build_decision_card, fetch_fundamentals
 from src.groww_client import GrowwAuthError, GrowwClient, GrowwHolding, GrowwMargin, generate_access_token
 from src.indicators import compute_indicators
+from src.research_v4 import annotate_research_context
 from src.portfolio_backtest import PortfolioBacktestConfig, run_portfolio_backtest, summarize_trades
 from src.portfolio import PortfolioPosition, assess_candidate, average_correlation, parse_manual_holdings, summarize_portfolio
 from src.nse_universe import ALL_NSE_EQUITY, StockMeta, build_sector_lookup, get_universe, strip_exchange_suffix, to_yf_ticker
@@ -868,7 +869,7 @@ elif auto_refresh and st.session_state.get("market_regime"):
     if age_sec > 900:
         should_auto_scan = True
 
-DATA_SCHEMA_VERSION = "strategy-v3"
+DATA_SCHEMA_VERSION = "strategy-v3-research-v4-preview"
 if st.session_state.get("data_schema_version") != DATA_SCHEMA_VERSION:
     should_auto_scan = True
     st.session_state["data_schema_version"] = DATA_SCHEMA_VERSION
@@ -1077,6 +1078,18 @@ if page == "🏠 Today":
         else:
             next_text = f" Results: {events.next_earnings_date}." if events.next_earnings_date else ""
             st.success(f"{symbol}: no major event found.{next_text}")
+    with st.expander("🔬 Research / v4 preview — market breadth & sector strength (does not change Strategy v3)", expanded=False):
+        if stocks:
+            _research = annotate_research_context(stocks)
+            r1, r2, r3, r4 = st.columns(4)
+            r1.metric("Breadth score", f"{_research['breadth_score']:.0f}/100")
+            r2.metric("Above 50-day avg", f"{_research['pct_above_sma50']:.0f}%")
+            r3.metric("Above 200-day avg", f"{_research['pct_above_sma200']:.0f}%")
+            r4.metric("Positive 20 days", f"{_research['pct_positive_20d']:.0f}%")
+            _leaders = ", ".join(f"{x['sector']} ({x['percentile']:.0f}th %ile)" for x in _research["sector_leaders"][:3])
+            st.caption(f"Leading sectors by relative strength: {_leaders}. Research context only — Strategy v3 ENTER NOW and paper-trading rules are unchanged. Verify results, exchange announcements, ASM/bulk deals and delivery data before any real order; those feeds are not yet integrated.")
+        else:
+            st.caption("Refresh stocks to see research breadth and sector strength.")
     st.subheader("Top 3 ideas for you")
     st.caption("Strategy v3 keeps only the top 2 ready entries to avoid overtrading. These are starting points, not orders. Open a stock to see the full decision and risks.")
     today_pool = [s for s in stocks if s.affordable] or stocks

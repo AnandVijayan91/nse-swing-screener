@@ -23,6 +23,7 @@ import pandas as pd
 from src.charges import calculate_groww_delivery_charges
 from src.indicators import compute_indicators
 from src.nse_universe import StockMeta
+from src.research_v4 import annotate_research_context, drawdown_risk_scale, research_gate_passes
 from src.profiler import UserProfile, apply_personal_fit_scores, inspect_personal_interest
 from src.screener import MarketRegime, ScreenedStock, evaluate_indicator_frame
 
@@ -48,6 +49,11 @@ class PortfolioBacktestConfig:
     partial_r: float = 2.0
     no_progress_days: int = 0
     no_progress_max_r: float = 0.5
+    # Research v4 variants (default off = frozen v3 behaviour).
+    research_breadth_min: Optional[float] = None
+    research_sector_percentile_min: Optional[float] = None
+    research_rs_percentile_min: Optional[float] = None
+    research_drawdown_throttle: bool = False
 
 
 @dataclass
@@ -194,6 +200,7 @@ def run_portfolio_backtest(
     cooldown_until: Dict[str, pd.Timestamp] = {}
     consecutive_losses: Dict[str, int] = {}
     slip = config.slippage_pct / 100.0
+    peak_equity = float(config.initial_capital)
 
     def skip(reason: str) -> None:
         skipped[reason] = skipped.get(reason, 0) + 1
@@ -233,6 +240,12 @@ def run_portfolio_backtest(
             open_risk = sum(max(0.0, p["trade"].entry_price - p["trade"].stop_loss) * p["trade"].remaining_quantity for p in positions.values())
             risk_per_share = entry - stock.stop_loss
             effective_risk_pct = profile.risk_per_trade_pct
+            if config.research_drawdown_throttle:
+                dd_pct = max(0.0,(peak_equity-equity_now)/peak_equity*100.0) if peak_equity else 0.0
+                scale = drawdown_risk_scale(dd_pct)
+                if scale <= 0:
+                    skip("research v4 drawdown pause"); continue
+                effective_risk_pct *= scale
             if config.risk_per_trade_cap_pct is not None:
                 effective_risk_pct = min(effective_risk_pct, config.risk_per_trade_cap_pct)
             qty = min(
@@ -304,6 +317,7 @@ def run_portfolio_backtest(
                 del positions[symbol]
 
         equity = cash + sum(p["trade"].remaining_quantity * float(frames[s].loc[day, "Close"]) for s, p in positions.items() if day in frames[s].index)
+        peak_equity = max(peak_equity, equity)
         equity_curve.append({"date": str(day.date()), "equity": round(equity, 2), "cash": round(cash, 2), "positions": len(positions), "regime": regime.regime_label})
 
         # Generate tomorrow's orders after today's close using live-app logic.
@@ -321,7 +335,21 @@ def run_portfolio_backtest(
                 candidates.append(stock)
         recommendation = inspect_personal_interest(profile, candidates, list(positions), regime)
         candidates = apply_personal_fit_scores(candidates, profile, recommendation, regime_label=regime.regime_label)
-        new_picks = [s for s in candidates if s.action_signal == "ENTER NOW" and s.affordable and s.symbol not in positions][: config.max_new_positions_per_day]
+        research = annotate_research_context(candidates)
+        eligible = []
+        for s in candidates:
+            if s.action_signal != "ENTER NOW" or not s.affordable or s.symbol in positions:
+                continue
+            ok, _reasons = research_gate_passes(
+                s, research["breadth_score"],
+                breadth_min=config.research_breadth_min,
+                sector_percentile_min=config.research_sector_percentile_min,
+                rs_percentile_min=config.research_rs_percentile_min)
+            if ok:
+                eligible.append(s)
+            else:
+                skip("research v4 gate")
+        new_picks = eligible[: config.max_new_positions_per_day]
         # Next trading day is the earliest fill; entry_delay_days adds
         # whole calendar days for stress testing delayed execution.
         execute_on = day + pd.Timedelta(days=1 + max(0, config.entry_delay_days))
