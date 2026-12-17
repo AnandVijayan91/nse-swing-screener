@@ -134,6 +134,22 @@ class ScreenedStock:
     research_sector_rs: float = 0.0
     research_sector_percentile: float = 50.0
     research_breadth_score: float = 0.0
+    # Research v5 early-entry context (annotation only; never changes v3/v4 action).
+    research_v5_stage: str = ""
+    research_v5_score: float = 0.0
+    research_v5_trigger: bool = False
+    research_v5_anticipation: bool = False
+    research_v5_extended: bool = False
+    research_v5_extension_ema20_pct: float = 0.0
+    research_v5_dist_prior20_high_pct: float = 0.0
+    research_v5_dist_prior60_high_pct: float = 0.0
+    research_v5_base_range20_pct: float = 0.0
+    research_v5_base_range10_pct: float = 0.0
+    research_v5_volume_dryup: float = 1.0
+    research_v5_rs_rising: bool = False
+    research_v5_pivot: float = 0.0
+    research_v5_base_low: float = 0.0
+    research_v5_reasons: List[str] = field(default_factory=list)
 
 
 def _extract_ticker_df(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:

@@ -13,6 +13,7 @@ today's fundamentals with look-ahead bias.
 
 from __future__ import annotations
 
+import copy
 import math
 from dataclasses import dataclass, field
 from datetime import date
@@ -24,6 +25,7 @@ from src.charges import calculate_groww_delivery_charges
 from src.indicators import compute_indicators
 from src.nse_universe import StockMeta
 from src.research_v4 import annotate_research_context, drawdown_risk_scale, research_gate_passes
+from src.research_v5 import annotate_early_entry
 from src.profiler import UserProfile, apply_personal_fit_scores, inspect_personal_interest
 from src.screener import MarketRegime, ScreenedStock, evaluate_indicator_frame
 
@@ -54,6 +56,10 @@ class PortfolioBacktestConfig:
     research_sector_percentile_min: Optional[float] = None
     research_rs_percentile_min: Optional[float] = None
     research_drawdown_throttle: bool = False
+    # Research v5 early-entry modes (default off = frozen v3/v4 behaviour):
+    # base | extension_cap | retest | staged
+    research_v5_mode: Optional[str] = None
+    candidate_cache: Optional[dict] = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -80,6 +86,12 @@ class BacktestTrade:
     t1_hit: bool = False
     time_stop_days: int = 21
     initial_stop_loss: float = 0.0
+    v5_stage: str = ""
+    v5_score: float = 0.0
+    extension_ema20_pct: float = 0.0
+    dist_52w_high_pct: float = 0.0
+    atr_pct: float = 0.0
+    entry_gap_pct: float = 0.0
 
 
 @dataclass
@@ -165,24 +177,28 @@ def run_portfolio_backtest(
         inflation_pct=getattr(profile, "inflation_pct", 6.17),
         fd_rate_pct=getattr(profile, "fd_rate_pct", 6.25),
     )
-    bench = compute_indicators(benchmark_raw)
-    bench_close = bench["Close"].astype(float)
-    frames: Dict[str, pd.DataFrame] = {}
-    metas: Dict[str, StockMeta] = {}
-    for meta in universe:
-        raw = raw_frames.get(meta.yf_ticker)
-        if raw is None:
-            raw = raw_frames.get(meta.symbol)
-        if raw is None or len(raw) < config.warmup_bars + 20:
-            continue
-        frame = compute_indicators(raw, benchmark_close=bench_close)
-        frame.index = pd.to_datetime(frame.index).tz_localize(None) if getattr(frame.index, "tz", None) else pd.to_datetime(frame.index)
-        frames[meta.symbol] = frame.sort_index()
-        metas[meta.symbol] = meta
+    cache = config.candidate_cache
+    if cache is not None and cache.get("frames"):
+        bench = cache["bench"]; frames = cache["frames"]; metas = cache["metas"]
+    else:
+        bench = compute_indicators(benchmark_raw)
+        bench_close = bench["Close"].astype(float)
+        frames = {}; metas = {}
+        for meta in universe:
+            raw = raw_frames.get(meta.yf_ticker)
+            if raw is None:
+                raw = raw_frames.get(meta.symbol)
+            if raw is None or len(raw) < config.warmup_bars + 20:
+                continue
+            frame = compute_indicators(raw, benchmark_close=bench_close)
+            frame.index = pd.to_datetime(frame.index).tz_localize(None) if getattr(frame.index, "tz", None) else pd.to_datetime(frame.index)
+            frames[meta.symbol] = frame.sort_index()
+            metas[meta.symbol] = meta
+        bench.index = pd.to_datetime(bench.index).tz_localize(None) if getattr(bench.index, "tz", None) else pd.to_datetime(bench.index)
+        if cache is not None:
+            cache.update({"bench": bench, "frames": frames, "metas": metas, "daily": {}})
     if not frames:
         raise ValueError("No stocks have enough history for the portfolio backtest")
-
-    bench.index = pd.to_datetime(bench.index).tz_localize(None) if getattr(bench.index, "tz", None) else pd.to_datetime(bench.index)
     dates = [d for d in bench.index if d >= bench.index[min(config.warmup_bars, len(bench) - 1)]]
     if start_date:
         dates = [d for d in dates if d >= pd.Timestamp(start_date)]
@@ -231,8 +247,16 @@ def run_portfolio_backtest(
             row = frame.loc[day]
             open_price = float(row["Open"])
             entry = open_price * (1.0 + slip)
+            if day > order.get("valid_until", day):
+                skip("pending order expired"); continue
             if open_price > stock.entry_zone_high * 1.001:
+                if order.get("wait_for_retest"):
+                    pending_orders.append(order); continue
                 skip("gapped above entry zone"); continue
+            if order.get("wait_for_retest") and open_price < stock.entry_zone_low:
+                if open_price <= stock.stop_loss:
+                    skip("retest failed below stop loss"); continue
+                pending_orders.append(order); continue
             if entry <= stock.stop_loss:
                 skip("opened below stop loss"); continue
             equity_now = cash + sum(p["trade"].remaining_quantity * float(frames[s].loc[day, "Close"]) for s, p in positions.items() if day in frames[s].index)
@@ -248,9 +272,11 @@ def run_portfolio_backtest(
                 effective_risk_pct *= scale
             if config.risk_per_trade_cap_pct is not None:
                 effective_risk_pct = min(effective_risk_pct, config.risk_per_trade_cap_pct)
+            risk_scale = float(order.get("risk_scale", 1.0) or 1.0)
+            effective_risk_pct *= risk_scale
             qty = min(
                 int((equity_now * effective_risk_pct / 100.0) // risk_per_share),
-                int((equity_now * profile.max_position_pct / 100.0) // entry),
+                int((equity_now * profile.max_position_pct * risk_scale / 100.0) // entry),
                 int(cash // entry),
                 int(max(0.0, equity_now * config.max_sector_pct / 100.0 - sector_value) // entry),
                 int(max(0.0, equity_now * config.max_total_risk_pct / 100.0 - open_risk) // risk_per_share),
@@ -265,6 +291,11 @@ def run_portfolio_backtest(
                 stop_loss=stock.stop_loss, target_1=round(entry + 2.0 * risk, 2),
                 target_2=round(entry + 3.0 * risk, 2), quantity=qty,
                 remaining_quantity=qty, time_stop_days=stock.time_stop_days, initial_stop_loss=stock.stop_loss,
+                v5_stage=getattr(stock, "research_v5_stage", ""), v5_score=float(getattr(stock, "research_v5_score", 0) or 0),
+                extension_ema20_pct=float(getattr(stock, "research_v5_extension_ema20_pct", 0) or 0),
+                dist_52w_high_pct=float(getattr(stock, "pct_from_52w_high", 0) or 0),
+                atr_pct=float(getattr(stock, "atr_pct", 0) or 0),
+                entry_gap_pct=round((open_price / stock.close - 1.0) * 100.0, 2) if stock.close else 0.0,
             )
             cash -= entry * qty
             positions[stock.symbol] = {"trade": trade, "initial_stop": stock.stop_loss, "cash_credit": 0.0, "bars_held": 0, "max_high": entry}
@@ -321,40 +352,95 @@ def run_portfolio_backtest(
         equity_curve.append({"date": str(day.date()), "equity": round(equity, 2), "cash": round(cash, 2), "positions": len(positions), "regime": regime.regime_label})
 
         # Generate tomorrow's orders after today's close using live-app logic.
-        candidates: List[ScreenedStock] = []
-        for symbol, frame in frames.items():
-            if day not in frame.index:
-                continue
-            idx = frame.index.get_loc(day)
-            if isinstance(idx, slice):
-                idx = idx.start
-            if idx < config.warmup_bars:
-                continue
-            stock = evaluate_indicator_frame(metas[symbol], frame.iloc[: int(idx) + 1])
-            if stock:
-                candidates.append(stock)
+        daily_cache = cache.get("daily", {}) if cache is not None else {}
+        if day in daily_cache:
+            candidates = copy.deepcopy(daily_cache[day])
+        else:
+            candidates = []
+            for symbol, frame in frames.items():
+                if day not in frame.index:
+                    continue
+                idx = frame.index.get_loc(day)
+                if isinstance(idx, slice):
+                    idx = idx.start
+                if idx < config.warmup_bars:
+                    continue
+                stock = evaluate_indicator_frame(metas[symbol], frame.iloc[: int(idx) + 1])
+                if stock:
+                    candidates.append(stock)
+            if cache is not None:
+                daily_cache[day] = copy.deepcopy(candidates); cache["daily"] = daily_cache
         recommendation = inspect_personal_interest(profile, candidates, list(positions), regime)
         candidates = apply_personal_fit_scores(candidates, profile, recommendation, regime_label=regime.regime_label)
         research = annotate_research_context(candidates)
-        eligible = []
+        annotate_early_entry(candidates, frames, day=day)
+        mode = config.research_v5_mode
+        eligible = []  # (stock, risk_scale, wait_for_retest, valid_days)
         for s in candidates:
-            if s.action_signal != "ENTER NOW" or not s.affordable or s.symbol in positions:
+            if not s.affordable or s.symbol in positions:
                 continue
             ok, _reasons = research_gate_passes(
                 s, research["breadth_score"],
                 breadth_min=config.research_breadth_min,
                 sector_percentile_min=config.research_sector_percentile_min,
                 rs_percentile_min=config.research_rs_percentile_min)
-            if ok:
-                eligible.append(s)
+            if mode == "base":
+                # Early trigger replaces late ENTER NOW; breadth gate still
+                # applies when configured, RS-percentile gate does not (early
+                # leaders often have rising, not yet top-decile, RS).
+                if config.research_breadth_min is not None and research["breadth_score"] < config.research_breadth_min:
+                    continue
+                if not getattr(s, "research_v5_trigger", False):
+                    continue
+                pick = copy.deepcopy(s)
+                pick.best_setup = "Early Base (v5 research)"
+                pick.entry_zone_low = round(pick.close * 0.995, 2)
+                pick.entry_zone_high = round(pick.close * 1.01, 2)
+                base_stop = max(float(getattr(pick, "research_v5_base_low", pick.close)) * 0.99,
+                                pick.close - 1.75 * pick.atr_14)
+                pick.stop_loss = round(min(pick.close - 1.0 * pick.atr_14, base_stop), 2)
+                pick.time_stop_days = max(pick.time_stop_days, 35)
+                eligible.append((pick, 1.0, False, 4))
+            elif mode == "staged":
+                if config.research_breadth_min is not None and research["breadth_score"] < config.research_breadth_min:
+                    continue
+                if s.action_signal == "ENTER NOW" and ok and not getattr(s, "research_v5_extended", False):
+                    eligible.append((s, 1.0, False, 4))
+                elif getattr(s, "research_v5_anticipation", False):
+                    pick = copy.deepcopy(s)
+                    pick.best_setup = "Early Anticipation (v5 research)"
+                    pick.entry_zone_low = round(pick.close * 0.995, 2)
+                    pick.entry_zone_high = round(pick.close * 1.01, 2)
+                    base_stop = max(float(getattr(pick, "research_v5_base_low", pick.close)) * 0.99,
+                                    pick.close - 1.75 * pick.atr_14)
+                    pick.stop_loss = round(min(pick.close - 1.0 * pick.atr_14, base_stop), 2)
+                    pick.time_stop_days = max(pick.time_stop_days, 35)
+                    eligible.append((pick, 0.5, False, 4))
             else:
-                skip("research v4 gate")
+                if s.action_signal != "ENTER NOW":
+                    continue
+                if not ok:
+                    skip("research v4 gate"); continue
+                if mode == "extension_cap" and getattr(s, "research_v5_extended", False):
+                    skip("research v5 extension cap"); continue
+                if mode == "retest":
+                    pick = copy.deepcopy(s)
+                    pivot = float(getattr(pick, "research_v5_pivot", pick.close) or pick.close)
+                    pick.best_setup = f"{pick.best_setup} Retest (v5 research)"
+                    pick.entry_zone_low = round(pivot * 0.995, 2)
+                    pick.entry_zone_high = round(pivot * 1.015, 2)
+                    pick.stop_loss = round(min(pick.stop_loss, pivot - 1.25 * pick.atr_14), 2)
+                    eligible.append((pick, 1.0, True, 14))
+                else:
+                    eligible.append((s, 1.0, False, 4))
+        if mode in {"base", "staged"}:
+            eligible.sort(key=lambda x: (getattr(x[0], "research_v5_score", 0), x[0].overall_rank_score), reverse=True)
         new_picks = eligible[: config.max_new_positions_per_day]
-        # Next trading day is the earliest fill; entry_delay_days adds
-        # whole calendar days for stress testing delayed execution.
         execute_on = day + pd.Timedelta(days=1 + max(0, config.entry_delay_days))
-        for stock in new_picks:
-            pending_orders.append({"stock": stock, "signal_date": str(day.date()), "regime": regime.regime_label, "execute_on": execute_on})
+        for stock, risk_scale, wait_retest, valid_days in new_picks:
+            pending_orders.append({"stock": stock, "signal_date": str(day.date()), "regime": regime.regime_label,
+                                   "execute_on": execute_on, "valid_until": day + pd.Timedelta(days=valid_days),
+                                   "risk_scale": risk_scale, "wait_for_retest": wait_retest})
 
     # Close anything still open at final close for a complete result.
     final_day = dates[-1]

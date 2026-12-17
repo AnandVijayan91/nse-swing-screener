@@ -23,6 +23,7 @@ from src.fundamentals import build_decision_card, fetch_fundamentals
 from src.groww_client import GrowwAuthError, GrowwClient, GrowwHolding, GrowwMargin, generate_access_token
 from src.indicators import compute_indicators
 from src.research_v4 import annotate_research_context
+from src.research_v5 import annotate_early_entry
 from src.portfolio_backtest import PortfolioBacktestConfig, run_portfolio_backtest, summarize_trades
 from src.portfolio import PortfolioPosition, assess_candidate, average_correlation, parse_manual_holdings, summarize_portfolio
 from src.nse_universe import ALL_NSE_EQUITY, StockMeta, build_sector_lookup, get_universe, strip_exchange_suffix, to_yf_ticker
@@ -1090,6 +1091,26 @@ if page == "🏠 Today":
             st.caption(f"Leading sectors by relative strength: {_leaders}. Research context only — Strategy v3 ENTER NOW and paper-trading rules are unchanged. Verify results, exchange announcements, ASM/bulk deals and delivery data before any real order; those feeds are not yet integrated.")
         else:
             st.caption("Refresh stocks to see research breadth and sector strength.")
+    with st.expander("🔬 Research / v5 Early Watch — building base, near breakout, extended (does not change ENTER NOW)", expanded=False):
+        if stocks:
+            annotate_research_context(stocks)
+            _early = annotate_early_entry(stocks, indicator_frames)
+            _counts = _early["stage_counts"]
+            e1, e2, e3 = st.columns(3)
+            e1.metric("Building base", _counts.get("Building base", 0))
+            e2.metric("Near breakout", _counts.get("Near breakout", 0))
+            e3.metric("Extended — do not chase", _counts.get("Extended — do not chase", 0))
+            _watch = sorted([s for s in stocks if getattr(s, "research_v5_stage", "")],
+                            key=lambda s: getattr(s, "research_v5_score", 0), reverse=True)[:8]
+            for s in _watch:
+                st.write(f"**{s.symbol} — {s.research_v5_stage}** · early score {s.research_v5_score:.0f}/100 · "
+                         f"{s.pct_from_52w_high:.1f}% from 52-week high · {s.research_v5_extension_ema20_pct:+.1f}% vs 20 EMA · "
+                         f"base range {s.research_v5_base_range20_pct:.1f}% · pivot ₹{s.research_v5_pivot:,.0f}")
+            st.caption("Research watch stage only: it does not change Strategy v3/v4 ENTER NOW or paper trading. "
+                       "Building base means prepare and watch; Near breakout means trigger is close; Extended means do not chase. "
+                       "Past-data v5 entry variants did not beat v4, so this is watch-only and no v5 paper test is running.")
+        else:
+            st.caption("Refresh stocks to see the v5 Early Watch stages.")
     st.subheader("Top 3 ideas for you")
     st.caption("Strategy v3 keeps only the top 2 ready entries to avoid overtrading. These are starting points, not orders. Open a stock to see the full decision and risks.")
     today_pool = [s for s in stocks if s.affordable] or stocks

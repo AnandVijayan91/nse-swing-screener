@@ -101,3 +101,15 @@ announcements/results/ASM/bulk-deal/delivery-% and point-in-time
 fundamentals are not integrated as historical gates because reliable
 causal history is not available from current feeds; verify them manually
 before any real order.
+
+## Research v5 Early Watch (does not change Strategy v3/v4)
+
+Today shows a collapsed Research/v5 Early Watch panel labelling stocks
+Building base, Near breakout, or Extended — do not chase, from causal
+features only: distance from 52-week/prior highs, 10/20-day base range,
+contraction, volume dry-up, higher lows, rising relative strength, and
+extension above the 20 EMA / RSI. It is a watch stage, not an entry
+signal. Exact-pick backtest modes (pre-breakout base, extension cap,
+breakout-retest, staged half-risk anticipation) default off in
+`PortfolioBacktestConfig.research_v5_mode`; frozen v3/v4 paper tests
+and live ENTER NOW are unchanged. In 2022-12-19–2026-12-15 exact-pick research none of the four v5 entry variants beat v4 breadth+RS (+18.68%); best was breakout-retest (+7.56%), so no v5 paper test was started.
